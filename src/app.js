@@ -13,6 +13,10 @@ import pino from 'pino';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
+process.on('unhandledRejection', (reason) => {
+    console.error('Unhandled promise rejection:', reason);
+});
+
 const PREFIXES = [".sumi", ".Sumi", ".SUMI"];
 const commands = new Map();
 
@@ -81,79 +85,87 @@ async function connectToWhatsApp() {
         if (type !== 'notify') return;
 
         for (const msg of messages) {
-            if (msg.key.fromMe) continue;
-            if (!msg.message) continue;
+            try {
+                if (msg.key.fromMe) continue;
+                if (!msg.message) continue;
 
-            await sleep(2500);
+                await sleep(2500);
 
-            const jid = msg.key.remoteJid;
-            const isGroup = jid.endsWith('@g.us');
-            const senderJid = isGroup ? msg.key.participant : jid;
-            const senderAltJid = isGroup ? msg.key.participantAlt : msg.key.remoteJidAlt;
-            const userId = await resolveUserId(sock, senderJid, senderAltJid);
-            if (!userId) continue;
+                const jid = msg.key.remoteJid;
+                const isGroup = jid.endsWith('@g.us');
+                const senderJid = isGroup ? msg.key.participant : jid;
+                const senderAltJid = isGroup ? msg.key.participantAlt : msg.key.remoteJidAlt;
+                const userId = await resolveUserId(sock, senderJid, senderAltJid);
+                if (!userId) continue;
 
-            console.log(jid, userId, msg.pushName, msg.message.text || msg.message.conversation || msg.message.extendedTextMessage?.text || msg.message.imageMessage?.caption || msg.message.videoMessage?.caption);
+                console.log(jid, userId, msg.pushName, msg.message.text || msg.message.conversation || msg.message.extendedTextMessage?.text || msg.message.imageMessage?.caption || msg.message.videoMessage?.caption);
 
-            const msgType = getContentType(msg.message);
-            const body = msg.message?.conversation
-                || msg.message?.extendedTextMessage?.text
-                || msg.message.imageMessage?.caption 
-                || msg.message.videoMessage?.caption
-                || '';
+                const msgType = getContentType(msg.message);
+                const body = msg.message?.conversation
+                    || msg.message?.extendedTextMessage?.text
+                    || msg.message.imageMessage?.caption 
+                    || msg.message.videoMessage?.caption
+                    || '';
 
-            const parsed = parseMessage(body);
+                const parsed = parseMessage(body);
 
-            if (parsed) {
-                const { command, args } = parsed;
-                const cmd = commands.get(command);
+                if (parsed) {
+                    const { command, args } = parsed;
+                    const cmd = commands.get(command);
 
-                console.log(`Command: ${command}, Args: ${args.join(' ')}`);
+                    console.log(`Command: ${command}, Args: ${args.join(' ')}`);
 
-                if (!cmd) {
-                    await sock.sendMessage(jid, { text: 'Comando desconocido. Usa .sumi help para ver los comandos disponibles.' }, { quoted: msg });
-                    console.warn('Unknown command:', command);
+                    if (!cmd) {
+                        await sock.sendMessage(jid, { text: 'Comando desconocido. Usa .sumi help para ver los comandos disponibles.' }, { quoted: msg });
+                        console.warn('Unknown command:', command);
+                        continue;
+                    }
+
+                    try {
+                        await cmd.execute({ sock, msg, args, commands, userId, jid });
+                    } catch (err) {
+                        console.error(err);
+                        await sock.sendMessage(jid, { text: 'Error al ejecutar el comando D:' }, { quoted: msg });
+                    }
+
                     continue;
                 }
 
-                try {
-                    await cmd.execute({ sock, msg, args, commands, userId, jid });
-                } catch (err) {
-                    console.error(err);
-                    await sock.sendMessage(jid, { text: 'Error al ejecutar el comando D:' }, { quoted: msg });
+                if ((msgType === 'imageMessage' || msgType === 'videoMessage') && !isGroup) {
+                    console.log('Received media message, converting to sticker...');
+                    await sleep(2000);
+                    const buffer = await downloadMediaMessage(msg, 'buffer', {});
+                    if (!buffer) continue;
+                    const webp = msgType === 'imageMessage' ? await imageToWebp(buffer) : await videoToWebp(buffer);
+                    await sock.sendMessage(jid, { sticker: webp });
                 }
-
-                continue;
-            }
-
-            if ((msgType === 'imageMessage' || msgType === 'videoMessage') && !isGroup) {
-                console.log('Received media message, converting to sticker...');
-                await sleep(2000);
-                const buffer = await downloadMediaMessage(msg, 'buffer', {});
-                if (!buffer) continue;
-                const webp = msgType === 'imageMessage' ? await imageToWebp(buffer) : await videoToWebp(buffer);
-                await sock.sendMessage(jid, { sticker: webp });
+            } catch (err) {
+                console.error('Error handling message:', msg?.key?.id, err);
             }
         }
     });
 
     sock.ev.on('messages.reaction', async (reactions) => {
         for (const { key, reaction } of reactions) {
-            const msgId = key.id;
-            const predict = getPredi(msgId);
+            try {
+                const msgId = key.id;
+                const predict = getPredi(msgId);
 
-            if (!predict || predict.closed) continue;
+                if (!predict || predict.closed) continue;
 
-            const reactionEmoji = reaction.text;
-            const reactionKey = reaction.key || key;
+                const reactionEmoji = reaction.text;
+                const reactionKey = reaction.key || key;
 
-            const isGroupReaction = reactionKey.remoteJid?.endsWith('@g.us');
-            const userId = isGroupReaction
-                ? await resolveUserId(sock, reactionKey.participant, reactionKey.participantAlt)
-                : await resolveUserId(sock, reactionKey.remoteJid, reactionKey.remoteJidAlt);
-            if (!userId || !(await getUser(userId))) continue;
+                const isGroupReaction = reactionKey.remoteJid?.endsWith('@g.us');
+                const userId = isGroupReaction
+                    ? await resolveUserId(sock, reactionKey.participant, reactionKey.participantAlt)
+                    : await resolveUserId(sock, reactionKey.remoteJid, reactionKey.remoteJidAlt);
+                if (!userId || !(await getUser(userId))) continue;
 
-            vote(predict, userId, reactionEmoji);
+                vote(predict, userId, reactionEmoji);
+            } catch (err) {
+                console.error('Error handling reaction:', key?.id, err);
+            }
         }
     });
 

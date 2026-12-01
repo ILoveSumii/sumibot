@@ -8,11 +8,58 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
 const MAX_MB = 20;
+const DOWNLOAD_TIMEOUT_MS = 3 * 60 * 1000;
+const MAX_CONCURRENT = 2;
+
+const ALLOWED_DOMAINS = [
+    'youtube.com', 'youtu.be',
+    'tiktok.com',
+    'instagram.com',
+    'twitter.com', 'x.com',
+    'facebook.com', 'fb.watch',
+    'reddit.com', 'redd.it',
+];
+
+const activeUsers = new Set();
 
 class VideoTooLargeError extends Error {
     constructor(sizeBytes) {
         super('Video too large');
         this.sizeMB = sizeBytes ? sizeBytes / (1024 * 1024) : null;
+    }
+}
+
+class DownloadTimeoutError extends Error {
+    constructor() {
+        super('Download timed out');
+    }
+}
+
+function parseAllowedUrl(raw) {
+    let url;
+    try {
+        url = new URL(raw);
+    } catch {
+        return null;
+    }
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+    if (url.username || url.password || url.port) return null;
+
+    const host = url.hostname.toLowerCase().replace(/\.$/, '');
+    const allowed = ALLOWED_DOMAINS.some(d => host === d || host.endsWith(`.${d}`));
+    return allowed ? url.href : null;
+}
+
+function killTree(proc) {
+    if (proc.exitCode !== null || proc.signalCode !== null) return;
+    try {
+        if (process.platform === 'win32') {
+            spawn('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { stdio: 'ignore' });
+        } else {
+            process.kill(-proc.pid, 'SIGKILL');
+        }
+    } catch {
+        proc.kill('SIGKILL');
     }
 }
 
@@ -27,6 +74,7 @@ function downloadVideo(url, outputName) {
 
         const proc = spawn(python, [script, url, outputName], {
             cwd: rootDir,
+            detached: !isWin,
             env: {
                 ...process.env,
                 VIRTUAL_ENV: venvDir,
@@ -36,13 +84,28 @@ function downloadVideo(url, outputName) {
 
         let output = '';
         let error = '';
+        let timedOut = false;
 
-        proc.on('error', reject); // por si no encuentra el ejecutable
+        const timer = setTimeout(() => {
+            timedOut = true;
+            killTree(proc);
+        }, DOWNLOAD_TIMEOUT_MS);
+
+        proc.on('error', (err) => { // por si no encuentra el ejecutable
+            clearTimeout(timer);
+            reject(err);
+        });
 
         proc.stdout.on('data', (data) => output += data.toString());
         proc.stderr.on('data', (data) => error += data.toString());
 
         proc.on('close', (code) => {
+            clearTimeout(timer);
+            if (timedOut) {
+                reject(new DownloadTimeoutError());
+                return;
+            }
+
             let result = null;
             try {
                 result = JSON.parse(output.trim().split('\n').pop());
@@ -73,17 +136,34 @@ export default {
             return;
         }
 
+        const url = parseAllowedUrl(args[0]);
+        if (!url) {
+            await sock.sendMessage(jid, { text: 'Ese link no lo acepto unu, solo de YouTube, TikTok, Instagram, Twitter/X, Facebook o Reddit' }, { quoted: msg });
+            return;
+        }
+
         if (!(await userExists(userId))) {
             await sock.sendMessage(jid, { text: 'Tienes q registrarte para descargar videos 3: .sumi register [nombre]' }, { quoted: msg });
             return;
         }
 
-        await sock.sendMessage(jid, { react: { text: '😸', key: msg.key } }, { quoted: msg });
+        if (activeUsers.has(userId)) {
+            await sock.sendMessage(jid, { text: 'Ya estoy descargando un video tuyo, espera a q termine :p' }, { quoted: msg });
+            return;
+        }
 
+        if (activeUsers.size >= MAX_CONCURRENT) {
+            await sock.sendMessage(jid, { text: 'Estoy ocupada descargando otros videos, intenta en un ratito 3:' }, { quoted: msg });
+            return;
+        }
+
+        activeUsers.add(userId);
         let realPath = null;
 
         try {
-            realPath = await downloadVideo(args[0], `${userId}_${Date.now()}`);
+            await sock.sendMessage(jid, { react: { text: '😸', key: msg.key } }, { quoted: msg });
+
+            realPath = await downloadVideo(url, `${userId}_${Date.now()}`);
 
             const sizeBytes = statSync(realPath).size;
             if (sizeBytes > MAX_MB * 1024 * 1024) throw new VideoTooLargeError(sizeBytes);
@@ -97,9 +177,14 @@ export default {
                 await sock.sendMessage(jid, { text: `El video no puede pasar de ${MAX_MB}MB unu${sizeText}` }, { quoted: msg });
                 return;
             }
+            if (err instanceof DownloadTimeoutError) {
+                await sock.sendMessage(jid, { text: `Tardé demasiado descargando el video (más de ${DOWNLOAD_TIMEOUT_MS / 60000} min) y me rendí xd` }, { quoted: msg });
+                return;
+            }
             console.error(err);
             await sock.sendMessage(jid, { text: 'Me tosté descargando el video xd (revisa bien el link)'}, { quoted: msg });
         } finally {
+            activeUsers.delete(userId);
             if (realPath && existsSync(realPath)) unlinkSync(realPath);
         }
     }

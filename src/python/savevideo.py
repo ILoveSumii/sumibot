@@ -68,6 +68,8 @@ def save_video(url, outputname):
         'format_sort': [f'filesize:{MAX_BYTES // (1024 * 1024)}M'],
         'merge_output_format': 'mp4',
         'max_filesize': MAX_BYTES,
+        'allowed_extractors': ['default', '-generic'],
+        'socket_timeout': 30,
     }
 
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:

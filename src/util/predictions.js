@@ -79,11 +79,12 @@ function reopenPrediction(predictionId, extraMinutes) {
 function vote(pred, userNumber, optionVotedFor) {
     if (!pred || pred.closed || isFinished(pred)) return;
 
+    pred.positiveVotes.delete(userNumber);
+    pred.negativeVotes.delete(userNumber);
+
     if (THUMBS_UP.has(optionVotedFor)) {
-        pred.negativeVotes.delete(userNumber);
         pred.positiveVotes.add(userNumber);
     } else if (optionVotedFor === '😢') {
-        pred.positiveVotes.delete(userNumber);
         pred.negativeVotes.add(userNumber);
     }
 }

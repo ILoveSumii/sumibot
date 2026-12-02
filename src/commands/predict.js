@@ -7,6 +7,12 @@ function sleep(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+function parsePositiveInt(value) {
+    if (typeof value !== 'string' || !/^\d+$/.test(value)) return null;
+    const n = Number(value);
+    return n > 0 ? n : null;
+}
+
 async function resolvePrediction({ sock, msg, jid, args, predictToResolve }) {
     const predictionId = predictToResolve.predictionMessage.key.id;
     const emoji = args[0];
@@ -29,9 +35,9 @@ async function resolvePrediction({ sock, msg, jid, args, predictToResolve }) {
     }
 
     if (isReopen) {
-        const extraMinutes = parseInt(args[1]);
-        if (!extraMinutes || extraMinutes <= 0 || isNaN(extraMinutes)) {
-            await sock.sendMessage(jid, { text: '¿Cuántos minutos la extiendo? Usa: reopen [minutos] 3:' }, { quoted: msg });
+        const extraMinutes = parsePositiveInt(args[1]);
+        if (!extraMinutes) {
+            await sock.sendMessage(jid, { text: '¿Cuántos minutos la extiendo? Usa: reopen [minutos] (número entero) 3:' }, { quoted: msg });
             return;
         }
         if (!reopenPrediction(predictionId, extraMinutes)) {
@@ -110,21 +116,21 @@ export default {
             await sock.sendMessage(jid, { text: 'Faltan argumentos. Uso: .sumi predict [premio] [minutos] [predicción] 3:' }, { quoted: msg });
             return;
         }
-        if (!prizeArg || prizeArg <= 0 || isNaN(prizeArg)) {
-            await sock.sendMessage(jid, { text: 'El premio tiene que ser un número mayor a 0 3:' }, { quoted: msg });
+        const prizeInSumicoins = parsePositiveInt(prizeArg);
+        const timeLimitInMinutes = parsePositiveInt(timeArg);
+
+        if (!prizeInSumicoins) {
+            await sock.sendMessage(jid, { text: 'El premio tiene que ser un número entero mayor a 0 3:' }, { quoted: msg });
             return;
         }
-        if (!timeArg || timeArg <= 0 || isNaN(timeArg)) {
-            await sock.sendMessage(jid, { text: 'El tiempo tiene que ser un número mayor a 0 3:' }, { quoted: msg });
+        if (!timeLimitInMinutes) {
+            await sock.sendMessage(jid, { text: 'El tiempo tiene que ser un número entero de minutos mayor a 0 3:' }, { quoted: msg });
             return;
         }
         if (!prediction) {
             await sock.sendMessage(jid, { text: 'No pusiste la predicción 3:' }, { quoted: msg });
             return;
         }
-
-        const prizeInSumicoins = parseInt(prizeArg);
-        const timeLimitInMinutes = parseInt(timeArg);
 
         const predictionMessageBody = `*Por ${prizeInSumicoins}🌸 Sumicoins | Expira en ${timeLimitInMinutes == 1 ? '1 minuto' : `${timeLimitInMinutes} minutos`}*\n${prediction}\n\nReaccionar 👍(Sí) / 😢(No)`;
 

@@ -51,6 +51,20 @@ class VideoTooLargeError extends Error {
     }
 }
 
+// What savevideo.py says went wrong, and what we tell the user
+const DOWNLOAD_ERROR_TEXTS = {
+    login_required: 'El video es privado, así q no lo puedo bajar unu',
+    unavailable: 'Ese video no existe o ya no está disponible 3:',
+    bot_check: 'Me preguntaron si era un bot y bueh, no pude descargar el video :/',
+};
+
+class DownloadError extends Error {
+    constructor(kind, detail) {
+        super(detail || kind);
+        this.kind = kind;
+    }
+}
+
 class DownloadTimeoutError extends Error {
     constructor() {
         super('Download timed out');
@@ -85,6 +99,11 @@ function killTree(proc) {
     }
 }
 
+const activeDownloads = new Set();
+process.on('exit', () => {
+    for (const proc of activeDownloads) killTree(proc);
+});
+
 function downloadVideo(url, outputName) {
     return new Promise((resolve, reject) => {
         const isWin = process.platform === 'win32';
@@ -104,6 +123,7 @@ function downloadVideo(url, outputName) {
             }
         });
 
+        activeDownloads.add(proc);
         let output = '';
         let error = '';
         let timedOut = false;
@@ -115,6 +135,7 @@ function downloadVideo(url, outputName) {
 
         proc.on('error', (err) => { // por si no encuentra el ejecutable
             clearTimeout(timer);
+            activeDownloads.delete(proc);
             reject(err);
         });
 
@@ -123,6 +144,7 @@ function downloadVideo(url, outputName) {
 
         proc.on('close', (code) => {
             clearTimeout(timer);
+            activeDownloads.delete(proc);
             if (timedOut) {
                 reject(new DownloadTimeoutError());
                 return;
@@ -137,6 +159,8 @@ function downloadVideo(url, outputName) {
                 resolve(result.path);
             } else if (result?.error === 'too_large') {
                 reject(new VideoTooLargeError(result.size));
+            } else if (result?.error) {
+                reject(new DownloadError(result.error, result.detail || error));
             } else if (code === 0) {
                 reject(new Error('No se pudo parsear la respuesta de Python'));
             } else {
@@ -201,6 +225,11 @@ export default {
             }
             if (err instanceof DownloadTimeoutError) {
                 await sock.sendMessage(jid, { text: `Tardé demasiado descargando el video (más de ${DOWNLOAD_TIMEOUT_MS / 60000} min) y me rendí xd` }, { quoted: msg });
+                return;
+            }
+            if (err instanceof DownloadError && DOWNLOAD_ERROR_TEXTS[err.kind]) {
+                console.warn(`savevideo ${err.kind}:`, err.message);
+                await sock.sendMessage(jid, { text: DOWNLOAD_ERROR_TEXTS[err.kind] }, { quoted: msg });
                 return;
             }
             console.error(err);

@@ -1,5 +1,6 @@
 import yt_dlp
 import json
+import re
 import sys
 import os
 import subprocess
@@ -147,9 +148,56 @@ def extract_info(ydl, url):
         return ydl.extract_info(final_url, download=False)
 
 
+ERROR_KINDS = (
+    ('bot_check', ("confirm you're not a bot", 'confirm you are not a bot')),
+    ('login_required', (
+        'login required', 'log in', 'login', 'sign in', 'cookies', 'authentication',
+        'private', 'age-restricted', 'age restricted', 'inappropriate for some users',
+        'members-only', 'members only', 'join this channel', 'not authorized',
+        'registered users', 'followers',
+    )),
+    ('unavailable', (
+        'video unavailable', 'has been removed', 'no longer available', 'does not exist',
+        'not available', 'http error 404', "content isn't available", 'no video formats found',
+        'there is no video', 'unsupported url',
+    )),
+)
+
+
+def classify_error(message):
+    text = message.lower()
+    for kind, words in ERROR_KINDS:
+        if any(word in text for word in words):
+            return kind
+    return 'failed'
+
+
+class _Logger:
+    """Receives yt-dlp's messages instead of the console, so we can tell when it
+    skipped the download because the file was over max_filesize."""
+
+    def __init__(self):
+        self.too_large_size = None
+
+    def debug(self, msg):
+        match = re.search(r'larger than max-filesize \((\d+) bytes', msg)
+        if match:
+            self.too_large_size = int(match.group(1))
+
+    def info(self, msg):
+        self.debug(msg)
+
+    def warning(self, msg):
+        pass
+
+    def error(self, msg):
+        sys.stderr.write(msg + '\n')
+
+
 def save_video(url, outputname):
     script_dir = os.path.dirname(os.path.abspath(__file__))
     output_template = os.path.join(script_dir, '..', 'datafiles', 'temp', 'videos', f'{outputname}.%(ext)s')
+    logger = _Logger()
     ydl_opts = {
         'quiet': True,
         'no_warnings': True,
@@ -162,24 +210,35 @@ def save_video(url, outputname):
         'max_filesize': MAX_BYTES,
         'allowed_extractors': ['default', '-generic'],
         'socket_timeout': 30,
+        'logger': logger,
     }
 
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-
-        info = extract_info(ydl, url)
+        try:
+            info = extract_info(ydl, url)
+        except yt_dlp.utils.DownloadError as err:
+            emit({'error': classify_error(str(err)), 'detail': str(err)[:300]})
+            sys.exit(2)
 
         size = estimated_size(info)
         if size is not None and size > MAX_BYTES:
             emit({'error': 'too_large', 'size': size})
             sys.exit(3)
 
-        info = ydl.process_ie_result(info, download=True)
+        try:
+            info = ydl.process_ie_result(info, download=True)
+        except yt_dlp.utils.DownloadError as err:
+            emit({'error': classify_error(str(err)), 'detail': str(err)[:300]})
+            sys.exit(2)
 
         downloads = info.get('requested_downloads') or []
         path = downloads[0].get('filepath') if downloads else None
         if not path or not os.path.exists(path):
-            emit({'error': 'too_large', 'size': None})
-            sys.exit(3)
+            if logger.too_large_size is not None:
+                emit({'error': 'too_large', 'size': logger.too_large_size})
+                sys.exit(3)
+            emit({'error': 'no_file'})
+            sys.exit(4)
 
         path = make_phone_compatible(ydl, path)
 

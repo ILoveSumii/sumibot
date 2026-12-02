@@ -1,7 +1,5 @@
 import { getUser, addSumicoins } from '../util/user.js';
-import { createPrediction, getPredi, closePrediction, reopenPrediction, claimResolution, isFinished } from '../util/predictions.js';
-
-const THUMBS_UP = new Set(['👍', '👍🏻', '👍🏼', '👍🏽', '👍🏾', '👍🏿']);
+import { THUMBS_UP, createPrediction, getPredi, closePrediction, reopenPrediction, claimResolution, isFinished } from '../util/predictions.js';
 
 function sleep(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));

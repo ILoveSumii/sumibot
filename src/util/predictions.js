@@ -1,15 +1,10 @@
 const predis = new Map();
 let _onClose = null;
-let _onVote = null;
 
 const THUMBS_UP = new Set(['👍', '👍🏻', '👍🏼', '👍🏽', '👍🏾', '👍🏿']);
 
 function onClose(fn) {
     _onClose = fn;
-}
-
-function onVote(fn) {
-    _onVote = fn;
 }
 
 function scheduleClose(pred, predictionId, ms) {
@@ -93,4 +88,4 @@ function getPredi(id) {
     return predis.get(id);
 }
 
-export { predis, createPrediction, closePrediction, reopenPrediction, claimResolution, isFinished, onClose, getPredi, vote };
+export { THUMBS_UP, predis, createPrediction, closePrediction, reopenPrediction, claimResolution, isFinished, onClose, getPredi, vote };

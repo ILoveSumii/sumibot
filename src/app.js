@@ -1,9 +1,9 @@
 import makeWASocket, { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, getContentType, normalizeMessageContent } from '@whiskeysockets/baileys';
 import QRCode from 'qrcode';
 import { getPredi, vote, onClose, loadPredictions } from './util/predictions.js';
-import { mediaToSticker, stickerErrorText } from './util/media.js';
+import { mediaToSticker, stickerErrorText, isViewOnce } from './util/media.js';
 import { getUser, migrateStoredUsers, importJsonUsers } from './util/user.js';
-import { connectDB } from './util/db.js';
+import { connectDBWithRetry, closeDB } from './util/db.js';
 import { resolveUserId } from './util/identity.js';
 import { readdirSync } from 'fs';
 import { join, dirname } from 'path';
@@ -86,13 +86,42 @@ function throttleSend(sock) {
     };
 }
 
+const SHUTDOWN_WAIT_MS = 8000;
+let shuttingDown = false;
+let inFlight = 0;
+let currentSock = null;
+
+async function shutdown(signal) {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`${signal} received, shutting down...`);
+
+    if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+    }
+
+    const deadline = Date.now() + SHUTDOWN_WAIT_MS;
+    while (inFlight > 0 && Date.now() < deadline) await sleep(200);
+    if (inFlight > 0) console.warn(`Stopping with ${inFlight} message batch(es) still running`);
+
+    try {
+        currentSock?.end(undefined);
+    } catch { }
+    await closeDB().catch(err => console.error('Error closing MongoDB:', err));
+    process.exit(0);
+}
+
+process.once('SIGINT', () => shutdown('SIGINT'));
+process.once('SIGTERM', () => shutdown('SIGTERM'));
+
 const RECONNECT_BASE_MS = 2000;
 const RECONNECT_MAX_MS = 5 * 60 * 1000;
 let reconnectAttempts = 0;
 let reconnectTimer = null;
 
 function scheduleReconnect(reason) {
-    if (reconnectTimer) return;
+    if (reconnectTimer || shuttingDown) return;
     const delay = Math.min(RECONNECT_BASE_MS * 2 ** reconnectAttempts, RECONNECT_MAX_MS);
     reconnectAttempts++;
     console.warn(`Connection closed (${reason}). Reconnecting in ${Math.round(delay / 1000)}s (attempt ${reconnectAttempts})...`);
@@ -108,6 +137,8 @@ function scheduleReconnect(reason) {
 async function handleMessage(sock, msg) {
     try {
         if (msg.key.fromMe) return;
+        // Checked before unwrapping, since unwrapping hides that it was "view once"
+        const viewOnce = isViewOnce(msg.message);
         msg.message = normalizeMessageContent(msg.message);
         if (!msg.message) return;
 
@@ -144,7 +175,7 @@ async function handleMessage(sock, msg) {
             }
 
             try {
-                await cmd.execute({ sock, msg, args, commands, userId, jid });
+                await cmd.execute({ sock, msg, args, commands, userId, jid, viewOnce });
             } catch (err) {
                 console.error(err);
                 await sock.sendMessage(jid, { text: 'Error al ejecutar el comando D:' }, { quoted: msg });
@@ -153,7 +184,8 @@ async function handleMessage(sock, msg) {
             return;
         }
 
-        if ((msgType === 'imageMessage' || msgType === 'videoMessage') && !isGroup) {
+        // View-once photos/videos are never turned into stickers: that would make them permanent
+        if ((msgType === 'imageMessage' || msgType === 'videoMessage') && !isGroup && !viewOnce) {
             console.log('Received media message, converting to sticker...');
             await sleep(2000);
             let webp;
@@ -183,6 +215,7 @@ async function connectToWhatsApp() {
     });
 
     throttleSend(sock);
+    currentSock = sock;
 
     sock.ev.on('creds.update', saveCreds);
 
@@ -215,9 +248,14 @@ async function connectToWhatsApp() {
     });
 
     sock.ev.on('messages.upsert', async ({ messages, type }) => {
-        if (type !== 'notify') return;
+        if (type !== 'notify' || shuttingDown) return;
 
-        await Promise.allSettled(messages.map(msg => handleMessage(sock, msg)));
+        inFlight++;
+        try {
+            await Promise.allSettled(messages.map(msg => handleMessage(sock, msg)));
+        } finally {
+            inFlight--;
+        }
     });
 
     sock.ev.on('messages.reaction', async (reactions) => {
@@ -254,7 +292,8 @@ async function connectToWhatsApp() {
     return sock;
 }
 
-await connectDB();
+// If MongoDB isn't up yet (e.g. right after the phone boots), wait for it instead of crashing
+await connectDBWithRetry();
 await importJsonUsers();
 connectToWhatsApp().catch((err) => {
     console.error('Initial connection failed:', err);

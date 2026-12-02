@@ -153,7 +153,15 @@ async function importJsonUsers() {
     let imported = 0;
     for (const file of files) {
         const path = join(USERDATA_DIR, file);
-        const data = JSON.parse(readFileSync(path, 'utf-8'));
+        let data;
+        try {
+            data = JSON.parse(readFileSync(path, 'utf-8'));
+            if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('not a user object');
+        } catch (err) {
+            console.error(`Skipping ${file}, it isn't valid user JSON (${err.message}). Renamed to ${file}.invalid`);
+            try { renameSync(path, `${path}.invalid`); } catch { }
+            continue;
+        }
         data.id = String(data.id ?? file.slice(0, -'.json'.length));
 
         const { _id, ...user } = data;

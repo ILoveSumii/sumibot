@@ -12,6 +12,8 @@ WhatsApp bot built with [Baileys](https://github.com/WhiskeySockets/Baileys) usi
 -   ffmpeg
 -   MongoDB (a local install or a free [MongoDB Atlas](https://www.mongodb.com/atlas) cluster)
 
+The bot runs on Windows, Linux, and Android through [Termux](https://termux.dev). The steps below show both: use the Windows command or the Linux/Termux one.
+
 ## Set up & Running
 
 1.  Clone the repo:
@@ -19,50 +21,77 @@ WhatsApp bot built with [Baileys](https://github.com/WhiskeySockets/Baileys) usi
 ```bash
 git clone https://github.com/ILoveSumii/sumibot.git
 cd sumibot
-
 ```
 
-2.  Install pnpm dependencies:
+2.  Install system packages and pnpm dependencies:
 
 ```bash
-pnpm install
+# Windows
+winget install ffmpeg
 
+# Termux (Android)
+pkg update
+pkg install nodejs-lts python ffmpeg git
+
+# Debian/Ubuntu
+sudo apt install nodejs python3 python3-venv ffmpeg git
+
+# then, on any of them
+npm install -g pnpm
+pnpm install
 ```
 
-3. Go to src, create venv and install python dependencies:
+3.  Go to src, create the venv and install the Python dependencies (the bot looks for it in `src/venv`):
 
 ```bash
 cd src
 python -m venv venv
+
+# Windows
 venv\Scripts\activate
+# Linux / Termux
+source venv/bin/activate
+
 pip install -r ../requirements.txt
-
+cd ..
 ```
 
-4.  Install ffmpeg for CLI:
+4.  Set up MongoDB: copy `.env.example` to `.env` and put your connection string in `MONGODB_URI`.
 
 ```bash
-winget install ffmpeg
-
-```
-
-5.  Set up MongoDB: copy `.env.example` to `.env` and put your connection string in `MONGODB_URI`. For a local install on Windows:
-
-```bash
+# Windows (local install)
 winget install MongoDB.Server
 copy .env.example .env
 
+# Linux / Termux
+cp .env.example .env
 ```
 
-6.  Run app.js or pnpm start:
+On Termux the easiest option is a free MongoDB Atlas cluster. If MongoDB isn't reachable when the bot starts, the bot keeps retrying (every few seconds, up to once a minute) instead of crashing.
+
+5.  Run it:
 
 ```bash
 pnpm start
-
 ```
 
-7.  If run for the first time, a QR code will appear. Scan the QR with a spare WhatsApp account as "Link device". Once is ready, it will display in console "Client is ready!".
+6.  If run for the first time, a QR code will appear. Scan the QR with a spare WhatsApp account as "Link device". Once is ready, it will display in console "Client is ready!".
 From there on, it will use local authentication to start.
+
+## Running it 24/7 with pm2
+
+[pm2](https://pm2.keymetrics.io) keeps the bot running and restarts it if it crashes.
+
+```bash
+npm install -g pm2
+pm2 start src/app.js --name sumibot --kill-timeout 10000
+pm2 save
+```
+
+-   `--kill-timeout 10000` gives the bot up to 10 seconds to finish the messages it's handling and close MongoDB when you run `pm2 stop` or `pm2 restart`. Without it, pm2 kills it after 1.6 seconds.
+-   Useful commands: `pm2 logs sumibot`, `pm2 restart sumibot`, `pm2 stop sumibot`.
+-   pm2 logs grow forever unless you rotate them: `pm2 install pm2-logrotate`.
+-   On Termux, run `termux-wake-lock` (or use the Termux notification's "Acquire wakelock") so Android doesn't put Termux to sleep. To start the bot when the phone boots, use the [Termux:Boot](https://wiki.termux.com/wiki/Termux:Boot) app with a script that runs `pm2 resurrect`.
 
 ## Tips
 

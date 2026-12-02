@@ -1,7 +1,7 @@
-import makeWASocket, { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, getContentType, downloadMediaMessage, normalizeMessageContent } from '@whiskeysockets/baileys';
+import makeWASocket, { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, getContentType, normalizeMessageContent } from '@whiskeysockets/baileys';
 import QRCode from 'qrcode';
 import { getPredi, vote, onClose } from './util/predictions.js';
-import { imageToWebp, videoToWebp } from './util/media.js';
+import { mediaToSticker, stickerErrorText } from './util/media.js';
 import { getUser, migrateStoredUsers, importJsonUsers } from './util/user.js';
 import { connectDB } from './util/db.js';
 import { resolveUserId } from './util/identity.js';
@@ -145,10 +145,16 @@ async function handleMessage(sock, msg) {
         if ((msgType === 'imageMessage' || msgType === 'videoMessage') && !isGroup) {
             console.log('Received media message, converting to sticker...');
             await sleep(2000);
-            const buffer = await downloadMediaMessage(msg, 'buffer', {});
-            if (!buffer) return;
-            const webp = msgType === 'imageMessage' ? await imageToWebp(buffer) : await videoToWebp(buffer);
-            await sock.sendMessage(jid, { sticker: webp });
+            let webp;
+            try {
+                webp = await mediaToSticker(msg, msgType);
+            } catch (err) {
+                const text = stickerErrorText(err);
+                if (!text) throw err;
+                await sock.sendMessage(jid, { text }, { quoted: msg });
+                return;
+            }
+            if (webp) await sock.sendMessage(jid, { sticker: webp });
         }
     } catch (err) {
         console.error('Error handling message:', msg?.key?.id, err);

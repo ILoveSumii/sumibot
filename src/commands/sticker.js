@@ -1,5 +1,5 @@
-import { downloadMediaMessage, getContentType, normalizeMessageContent } from '@whiskeysockets/baileys';
-import { imageToWebp, videoToWebp } from '../util/media.js';
+import { getContentType, normalizeMessageContent } from '@whiskeysockets/baileys';
+import { mediaToSticker, stickerErrorText } from '../util/media.js';
 
 export default {
     name: 'sticker',
@@ -30,15 +30,17 @@ export default {
             return;
         }
 
-        const buffer = await downloadMediaMessage(mediaMsg, 'buffer', {});
-        if (!buffer) return;
-
-        if (msgType === 'imageMessage') {
-            const webp = await imageToWebp(buffer);
-            await sock.sendMessage(jid, { sticker: webp }, { quoted: msg });
-        } else if (msgType === 'videoMessage') {
-            const webp = await videoToWebp(buffer);
-            await sock.sendMessage(jid, { sticker: webp }, { quoted: msg });
+        let webp;
+        try {
+            webp = await mediaToSticker(mediaMsg, msgType);
+        } catch (err) {
+            const text = stickerErrorText(err);
+            if (!text) throw err;
+            await sock.sendMessage(jid, { text }, { quoted: msg });
+            return;
         }
+        if (!webp) return;
+
+        await sock.sendMessage(jid, { sticker: webp }, { quoted: msg });
     }
 };

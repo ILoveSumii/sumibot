@@ -1,4 +1,4 @@
-import makeWASocket, { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, getContentType, downloadMediaMessage } from '@whiskeysockets/baileys';
+import makeWASocket, { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, getContentType, downloadMediaMessage, normalizeMessageContent } from '@whiskeysockets/baileys';
 import QRCode from 'qrcode';
 import { getPredi, vote, onClose } from './util/predictions.js';
 import { imageToWebp, videoToWebp } from './util/media.js';
@@ -51,6 +51,109 @@ function sleep(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+
+const REPLY_DELAY_MS = 2500;
+const SEND_GAP_MS = 2500;
+let sendChain = Promise.resolve();
+let lastSendAt = 0;
+
+function throttleSend(sock) {
+    const rawSend = sock.sendMessage.bind(sock);
+    sock.sendMessage = (...args) => {
+        const result = sendChain.then(async () => {
+            const wait = lastSendAt + SEND_GAP_MS - Date.now();
+            if (wait > 0) await sleep(wait);
+            try {
+                return await rawSend(...args);
+            } finally {
+                lastSendAt = Date.now();
+            }
+        });
+        sendChain = result.catch(() => {});
+        return result;
+    };
+}
+
+const RECONNECT_BASE_MS = 2000;
+const RECONNECT_MAX_MS = 5 * 60 * 1000;
+let reconnectAttempts = 0;
+let reconnectTimer = null;
+
+function scheduleReconnect(reason) {
+    if (reconnectTimer) return;
+    const delay = Math.min(RECONNECT_BASE_MS * 2 ** reconnectAttempts, RECONNECT_MAX_MS);
+    reconnectAttempts++;
+    console.warn(`Connection closed (${reason}). Reconnecting in ${Math.round(delay / 1000)}s (attempt ${reconnectAttempts})...`);
+    reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        connectToWhatsApp().catch((err) => {
+            console.error('Reconnect failed:', err);
+            scheduleReconnect('connect error');
+        });
+    }, delay);
+}
+
+async function handleMessage(sock, msg) {
+    try {
+        if (msg.key.fromMe) return;
+        msg.message = normalizeMessageContent(msg.message);
+        if (!msg.message) return;
+
+        await sleep(REPLY_DELAY_MS);
+
+        const jid = msg.key.remoteJid;
+        const isGroup = jid.endsWith('@g.us');
+        const senderJid = isGroup ? msg.key.participant : jid;
+        const senderAltJid = isGroup ? msg.key.participantAlt : msg.key.remoteJidAlt;
+        const userId = await resolveUserId(sock, senderJid, senderAltJid);
+        if (!userId) return;
+
+        console.log(jid, userId, msg.pushName, msg.message.text || msg.message.conversation || msg.message.extendedTextMessage?.text || msg.message.imageMessage?.caption || msg.message.videoMessage?.caption);
+
+        const msgType = getContentType(msg.message);
+        const body = msg.message?.conversation
+            || msg.message?.extendedTextMessage?.text
+            || msg.message.imageMessage?.caption 
+            || msg.message.videoMessage?.caption
+            || '';
+
+        const parsed = parseMessage(body);
+
+        if (parsed) {
+            const { command, args } = parsed;
+            const cmd = commands.get(command);
+
+            console.log(`Command: ${command}, Args: ${args.join(' ')}`);
+
+            if (!cmd) {
+                await sock.sendMessage(jid, { text: 'Comando desconocido. Usa .sumi help para ver los comandos disponibles.' }, { quoted: msg });
+                console.warn('Unknown command:', command);
+                return;
+            }
+
+            try {
+                await cmd.execute({ sock, msg, args, commands, userId, jid });
+            } catch (err) {
+                console.error(err);
+                await sock.sendMessage(jid, { text: 'Error al ejecutar el comando D:' }, { quoted: msg });
+            }
+
+            return;
+        }
+
+        if ((msgType === 'imageMessage' || msgType === 'videoMessage') && !isGroup) {
+            console.log('Received media message, converting to sticker...');
+            await sleep(2000);
+            const buffer = await downloadMediaMessage(msg, 'buffer', {});
+            if (!buffer) return;
+            const webp = msgType === 'imageMessage' ? await imageToWebp(buffer) : await videoToWebp(buffer);
+            await sock.sendMessage(jid, { sticker: webp });
+        }
+    } catch (err) {
+        console.error('Error handling message:', msg?.key?.id, err);
+    }
+}
+
 async function connectToWhatsApp() {
     const { state, saveCreds } = await useMultiFileAuthState('auth_info');
     const { version } = await fetchLatestBaileysVersion();
@@ -61,6 +164,8 @@ async function connectToWhatsApp() {
         logger: pino({ level: 'silent' })
     });
 
+    throttleSend(sock);
+
     sock.ev.on('creds.update', saveCreds);
 
     sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
@@ -69,9 +174,14 @@ async function connectToWhatsApp() {
         }
 
         if (connection === 'close') {
-            const shouldReconnect = lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut;
-            if (shouldReconnect) connectToWhatsApp();
+            const statusCode = lastDisconnect?.error?.output?.statusCode;
+            if (statusCode === DisconnectReason.loggedOut) {
+                console.error('Logged out from WhatsApp. Not reconnecting. Delete the auth_info folder and restart the bot to scan a new QR code.');
+                return;
+            }
+            scheduleReconnect(statusCode ?? lastDisconnect?.error?.message ?? 'unknown');
         } else if (connection === 'open') {
+            reconnectAttempts = 0;
             console.log('Client is ready!');
             try {
                 await migrateStoredUsers(sock);
@@ -84,65 +194,7 @@ async function connectToWhatsApp() {
     sock.ev.on('messages.upsert', async ({ messages, type }) => {
         if (type !== 'notify') return;
 
-        for (const msg of messages) {
-            try {
-                if (msg.key.fromMe) continue;
-                if (!msg.message) continue;
-
-                await sleep(2500);
-
-                const jid = msg.key.remoteJid;
-                const isGroup = jid.endsWith('@g.us');
-                const senderJid = isGroup ? msg.key.participant : jid;
-                const senderAltJid = isGroup ? msg.key.participantAlt : msg.key.remoteJidAlt;
-                const userId = await resolveUserId(sock, senderJid, senderAltJid);
-                if (!userId) continue;
-
-                console.log(jid, userId, msg.pushName, msg.message.text || msg.message.conversation || msg.message.extendedTextMessage?.text || msg.message.imageMessage?.caption || msg.message.videoMessage?.caption);
-
-                const msgType = getContentType(msg.message);
-                const body = msg.message?.conversation
-                    || msg.message?.extendedTextMessage?.text
-                    || msg.message.imageMessage?.caption 
-                    || msg.message.videoMessage?.caption
-                    || '';
-
-                const parsed = parseMessage(body);
-
-                if (parsed) {
-                    const { command, args } = parsed;
-                    const cmd = commands.get(command);
-
-                    console.log(`Command: ${command}, Args: ${args.join(' ')}`);
-
-                    if (!cmd) {
-                        await sock.sendMessage(jid, { text: 'Comando desconocido. Usa .sumi help para ver los comandos disponibles.' }, { quoted: msg });
-                        console.warn('Unknown command:', command);
-                        continue;
-                    }
-
-                    try {
-                        await cmd.execute({ sock, msg, args, commands, userId, jid });
-                    } catch (err) {
-                        console.error(err);
-                        await sock.sendMessage(jid, { text: 'Error al ejecutar el comando D:' }, { quoted: msg });
-                    }
-
-                    continue;
-                }
-
-                if ((msgType === 'imageMessage' || msgType === 'videoMessage') && !isGroup) {
-                    console.log('Received media message, converting to sticker...');
-                    await sleep(2000);
-                    const buffer = await downloadMediaMessage(msg, 'buffer', {});
-                    if (!buffer) continue;
-                    const webp = msgType === 'imageMessage' ? await imageToWebp(buffer) : await videoToWebp(buffer);
-                    await sock.sendMessage(jid, { sticker: webp });
-                }
-            } catch (err) {
-                console.error('Error handling message:', msg?.key?.id, err);
-            }
-        }
+        await Promise.allSettled(messages.map(msg => handleMessage(sock, msg)));
     });
 
     sock.ev.on('messages.reaction', async (reactions) => {
@@ -181,4 +233,7 @@ async function connectToWhatsApp() {
 
 await connectDB();
 await importJsonUsers();
-connectToWhatsApp();
+connectToWhatsApp().catch((err) => {
+    console.error('Initial connection failed:', err);
+    scheduleReconnect('connect error');
+});

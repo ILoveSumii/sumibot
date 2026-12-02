@@ -1,4 +1,4 @@
-import { createUser, userExists, userNameExists } from '../util/user.js';
+import { createUser, userExists, userNameExists, usernameLength, truncateUsername, MAX_USERNAME_LENGTH } from '../util/user.js';
 
 export default {
     name: 'register',
@@ -8,14 +8,12 @@ export default {
     aliases: ['reg'],
 
     async execute({ sock, msg, args, jid, userId }) {
-        const MAX_NAME = 15;
         const chosenName = args.length > 0;
         let contactUsername = chosenName ? args.join(' ') : msg.pushName || userId;
 
         // Without a name we use their WhatsApp name; if it's too long, shorten it instead of rejecting
-        // (Array.from so emojis aren't cut in half)
-        if (!chosenName && Array.from(contactUsername).length > MAX_NAME) {
-            contactUsername = Array.from(contactUsername).slice(0, MAX_NAME).join('').trim();
+        if (!chosenName && usernameLength(contactUsername) > MAX_USERNAME_LENGTH) {
+            contactUsername = truncateUsername(contactUsername);
         }
 
         if (await userExists(userId)) {
@@ -23,8 +21,8 @@ export default {
             return;
         }
 
-        if (contactUsername.length > MAX_NAME) {
-            await sock.sendMessage(jid, { text: 'Nombre menos largo por fa :c (max. 15 letras)' }, { quoted: msg });
+        if (usernameLength(contactUsername) > MAX_USERNAME_LENGTH) {
+            await sock.sendMessage(jid, { text: `Nombre menos largo por fa :c (max. ${MAX_USERNAME_LENGTH} letras)` }, { quoted: msg });
             return;
         }
 

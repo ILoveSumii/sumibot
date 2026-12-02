@@ -23,6 +23,23 @@ async function userExists(contactIdUser) {
     return (await users().countDocuments({ id: contactIdUser }, { limit: 1 })) > 0;
 }
 
+export const MAX_USERNAME_LENGTH = 15;
+
+// Splits text into the characters people see, so an emoji counts as 1
+// (even 👍🏽 or 👨‍👩‍👧, which are several code points) instead of 2+ like .length does
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+const splitChars = text => Array.from(graphemes.segment(text), s => s.segment);
+
+/** Length of a username as people see it */
+export function usernameLength(name) {
+    return splitChars(name).length;
+}
+
+/** Cuts a username down to MAX_USERNAME_LENGTH without breaking emojis in half */
+export function truncateUsername(name) {
+    return splitChars(name).slice(0, MAX_USERNAME_LENGTH).join('').trim();
+}
+
 // Compares usernames ignoring capitals ("Sumi" and "sUMI" are the same name)
 const USERNAME_COLLATION = { locale: 'en', strength: 2 };
 

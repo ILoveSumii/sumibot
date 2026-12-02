@@ -1,4 +1,4 @@
-import { getUser, userNameExists, editUser } from '../util/user.js';
+import { getUser, userNameExists, editUser, usernameLength, MAX_USERNAME_LENGTH } from '../util/user.js';
 
 const subcommands = new Map();
 
@@ -30,8 +30,8 @@ subcommands.set('nombre', async ({ sock, msg, jid, userId, args }) => {
         return;
     }
 
-    if (newName.length > 15) {
-        await sock.sendMessage(jid, { text: 'Muy largo :d max. 15 caracteres.' }, { quoted: msg });
+    if (usernameLength(newName) > MAX_USERNAME_LENGTH) {
+        await sock.sendMessage(jid, { text: `Muy largo :d max. ${MAX_USERNAME_LENGTH} caracteres.` }, { quoted: msg });
         return;
     }
 

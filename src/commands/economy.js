@@ -1,4 +1,4 @@
-import { getUser } from '../util/user.js';
+import balance from './balance.js';
 
 const subcommands = new Map();
 
@@ -10,14 +10,7 @@ subcommands.set('help', async ({ sock, msg, jid }) => {
     await sock.sendMessage(jid, { text: response }, { quoted: msg });
 });
 
-subcommands.set('balance', async ({ sock, msg, jid, userId }) => {
-    const user = await getUser(userId);
-    if (!user) {
-        await sock.sendMessage(jid, { text: 'No estás registrado. Usa *.sumi economy register* para registrarte.' }, { quoted: msg });
-        return;
-    }
-    await sock.sendMessage(jid, { text: `Tienes ${user.sumicoins}🌸 Sumicoins 3:` }, { quoted: msg });
-});
+subcommands.set('balance', ctx => balance.execute(ctx));
 
 export default {
     name: 'economy',

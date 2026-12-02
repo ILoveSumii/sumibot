@@ -1,9 +1,8 @@
 export default {
     name: 'help',
     description: 'Muestra la lista de comandos o detalles de uno',
-    longDescription: `Muestra la lista de comandos disponibles y una descripción de ellos.
-    
-    Argumentos: [comando] (opcional) : Si se especifica un comando, muestra una descripción detallada.`,
+    longDescription: 'Muestra la lista de comandos disponibles y una descripción de ellos.\n\n'
+        + 'Argumentos: [comando] (opcional): si se especifica un comando, muestra una descripción detallada.',
     usage: '.sumi help [comando]',
     aliases: ['h'],
 

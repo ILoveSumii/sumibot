@@ -25,7 +25,7 @@ subcommands.set('nombre', async ({ sock, msg, jid, userId, args }) => {
         return;
     }
 
-    if (await userNameExists(newName)) {
+    if (await userNameExists(newName, userId)) {
         await sock.sendMessage(jid, { text: 'Ya alguien tiene ese nombre u.u' }, { quoted: msg });
         return;
     }

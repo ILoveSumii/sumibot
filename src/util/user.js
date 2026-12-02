@@ -23,8 +23,14 @@ async function userExists(contactIdUser) {
     return (await users().countDocuments({ id: contactIdUser }, { limit: 1 })) > 0;
 }
 
-async function userNameExists(contactUsername) {
-    return (await users().countDocuments({ username: contactUsername }, { limit: 1 })) > 0;
+// Compares usernames ignoring capitals ("Sumi" and "sUMI" are the same name)
+const USERNAME_COLLATION = { locale: 'en', strength: 2 };
+
+/** True if someone else already has this username. exceptId skips that user (e.g. renaming yourself to "SUMI" from "sumi"). */
+async function userNameExists(contactUsername, exceptId = null) {
+    const filter = { username: contactUsername };
+    if (exceptId) filter.id = { $ne: exceptId };
+    return (await users().countDocuments(filter, { limit: 1, collation: USERNAME_COLLATION })) > 0;
 }
 
 async function editUser(contactIdUser, newData) {

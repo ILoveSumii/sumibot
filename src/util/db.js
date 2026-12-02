@@ -24,6 +24,12 @@ export async function connectDB() {
 
     await db.collection('users').createIndex({ id: 1 }, { unique: true });
     await db.collection('users').createIndex({ username: 1 });
+    // Case-insensitive lookups for usernames (not unique, so existing users with
+    // names that only differ in capitals keep working)
+    await db.collection('users').createIndex(
+        { username: 1 },
+        { name: 'username_ci', collation: { locale: 'en', strength: 2 } }
+    );
 
     console.log(`Connected to MongoDB (${db.databaseName})`);
     return db;

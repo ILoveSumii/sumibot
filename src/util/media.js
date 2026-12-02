@@ -1,6 +1,7 @@
 import sharp from 'sharp';
 import ffmpeg from 'fluent-ffmpeg';
-import { mkdirSync, existsSync, writeFileSync, unlinkSync, readFileSync } from 'fs';
+import { mkdirSync, existsSync, writeFileSync, rmSync, readFileSync } from 'fs';
+import { randomUUID } from 'crypto';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 
@@ -20,10 +21,19 @@ export async function imageToWebp(buffer) {
         .toBuffer();
 }
 
+function removeQuietly(path) {
+    try {
+        rmSync(path, { force: true });
+    } catch (err) {
+        console.warn('Could not delete temp file:', path, err.message);
+    }
+}
+
 export function videoToWebp(buffer) {
     return new Promise((resolve, reject) => {
-        const inputPath = join(TEMP_DIR, `${Date.now()}_in.mp4`);
-        const outputPath = join(TEMP_DIR, `${Date.now()}_out.webp`);
+        const id = randomUUID();
+        const inputPath = join(TEMP_DIR, `${id}_in.mp4`);
+        const outputPath = join(TEMP_DIR, `${id}_out.webp`);
 
         writeFileSync(inputPath, buffer);
 
@@ -42,13 +52,18 @@ export function videoToWebp(buffer) {
             .format('webp')
             .output(outputPath)
             .on('end', () => {
-                const webp = readFileSync(outputPath);
-                unlinkSync(inputPath);
-                unlinkSync(outputPath);
-                resolve(webp);
+                try {
+                    resolve(readFileSync(outputPath));
+                } catch (err) {
+                    reject(err);
+                } finally {
+                    removeQuietly(inputPath);
+                    removeQuietly(outputPath);
+                }
             })
             .on('error', (err) => {
-                unlinkSync(inputPath);
+                removeQuietly(inputPath);
+                removeQuietly(outputPath);
                 reject(err);
             })
             .run();

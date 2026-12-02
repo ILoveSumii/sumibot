@@ -3,6 +3,11 @@ import json
 import sys
 import os
 import subprocess
+import socket
+import ipaddress
+import urllib.parse
+import urllib.request
+import urllib.error
 from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor
 
 MAX_BYTES = 20 * 1024 * 1024
@@ -48,11 +53,98 @@ def make_phone_compatible(ydl, path):
             args += ['-b:a', '128k']
 
     fixed = os.path.splitext(path)[0] + '.wa.mp4'
-    subprocess.run(
-        [ff.executable, '-y', '-v', 'error', '-i', path, *args, '-movflags', '+faststart', fixed],
-        capture_output=True, text=True, check=True)
-    os.remove(path)
+    try:
+        subprocess.run(
+            [ff.executable, '-y', '-v', 'error', '-i', path, *args, '-movflags', '+faststart', fixed],
+            capture_output=True, text=True, check=True)
+    except Exception:
+        if os.path.exists(fixed):
+            os.remove(fixed)
+        raise
+    finally:
+        if os.path.exists(path):
+            os.remove(path)
     return fixed
+
+
+ALLOWED_DOMAINS = (
+    'youtube.com', 'youtu.be',
+    'tiktok.com',
+    'instagram.com',
+    'twitter.com', 'x.com',
+    'facebook.com', 'fb.watch',
+    'reddit.com', 'redd.it',
+)
+MAX_REDIRECTS = 5
+
+
+def check_allowed_url(url):
+    """Raise unless url is http(s), on an allowed domain, and resolves only to public IPs."""
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme not in ('http', 'https'):
+        raise ValueError(f'Redirect to disallowed scheme: {url}')
+    host = (parsed.hostname or '').lower().rstrip('.')
+    if not any(host == d or host.endswith('.' + d) for d in ALLOWED_DOMAINS):
+        raise ValueError(f'Redirect to disallowed domain: {host}')
+    port = parsed.port or (443 if parsed.scheme == 'https' else 80)
+    for info in socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP):
+        if not ipaddress.ip_address(info[4][0]).is_global:
+            raise ValueError(f'Redirect to non-public address: {host}')
+
+
+BROWSER_HEADERS = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+    'Accept-Language': 'es-ES,es;q=0.9,en;q=0.8',
+    'Sec-Fetch-Dest': 'document',
+    'Sec-Fetch-Mode': 'navigate',
+    'Sec-Fetch-Site': 'none',
+    'Sec-Fetch-User': '?1',
+    'Upgrade-Insecure-Requests': '1',
+}
+
+
+class _NoRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None  # we follow redirects ourselves, one checked hop at a time
+
+
+def resolve_redirect(url):
+    """Follow redirects of share links (e.g. facebook.com/share/v/...) and return the final URL.
+    Every hop must stay on an allowed domain and on a public address."""
+    opener = urllib.request.build_opener(_NoRedirects)
+    for _ in range(MAX_REDIRECTS + 1):
+        check_allowed_url(url)
+        req = urllib.request.Request(url, headers=BROWSER_HEADERS)
+        try:
+            with opener.open(req, timeout=15):
+                return url  # 2xx: this is the final page
+        except urllib.error.HTTPError as err:
+            location = err.headers.get('Location')
+            err.close()
+            if err.code not in (301, 302, 303, 307, 308) or not location:
+                # Some sites answer 4xx but still say where to go; otherwise give up
+                if location:
+                    url = urllib.parse.urljoin(url, location)
+                    continue
+                raise
+            url = urllib.parse.urljoin(url, location)
+    raise ValueError('Too many redirects')
+
+
+def extract_info(ydl, url):
+    try:
+        return ydl.extract_info(url, download=False)
+    except yt_dlp.utils.DownloadError as err:
+        if 'No suitable extractor' not in str(err):
+            raise
+        try:
+            final_url = resolve_redirect(url)
+        except Exception as redirect_err:
+            raise err from redirect_err
+        if final_url == url:
+            raise
+        return ydl.extract_info(final_url, download=False)
 
 
 def save_video(url, outputname):
@@ -74,7 +166,7 @@ def save_video(url, outputname):
 
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
 
-        info = ydl.extract_info(url, download=False)
+        info = extract_info(ydl, url)
 
         size = estimated_size(info)
         if size is not None and size > MAX_BYTES:

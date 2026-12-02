@@ -17,7 +17,7 @@ process.on('unhandledRejection', (reason) => {
     console.error('Unhandled promise rejection:', reason);
 });
 
-const PREFIXES = [".sumi", ".Sumi", ".SUMI"];
+const PREFIX = '.sumi';
 const commands = new Map();
 
 const commandsPath = join(__dirname, "commands");
@@ -40,9 +40,10 @@ for (const file of commandFiles) {
 
 function parseMessage(body) {
     const parts = body.trim().split(/\s+/);
-    if (!PREFIXES.includes(parts[0])) return null;
+    if (parts[0].toLowerCase() !== PREFIX) return null;
     return {
-        command: parts[1]?.toLowerCase(),
+        // Just ".sumi" on its own shows the help
+        command: parts[1]?.toLowerCase() || 'help',
         args: parts.slice(2)
     };
 }

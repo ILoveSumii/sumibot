@@ -1,6 +1,6 @@
 import sharp from 'sharp';
 import ffmpeg from 'fluent-ffmpeg';
-import { downloadMediaMessage } from '@whiskeysockets/baileys';
+import { downloadMediaMessage, getContentType } from '@whiskeysockets/baileys';
 import { mkdirSync, writeFileSync, rmSync, readFileSync } from 'fs';
 import { randomUUID } from 'crypto';
 import { join, dirname } from 'path';
@@ -32,6 +32,21 @@ export class StickerBusyError extends Error {
     constructor() {
         super('Too many sticker conversions running');
     }
+}
+
+const VIEW_ONCE_WRAPPERS = ['viewOnceMessage', 'viewOnceMessageV2', 'viewOnceMessageV2Extension'];
+const OTHER_WRAPPERS = ['ephemeralMessage', 'documentWithCaptionMessage', 'editedMessage'];
+
+export function isViewOnce(message) {
+    let content = message;
+    for (let depth = 0; content && depth < 5; depth++) {
+        if (VIEW_ONCE_WRAPPERS.some(key => content[key])) return true;
+        const wrapper = OTHER_WRAPPERS.find(key => content[key]?.message);
+        if (!wrapper) break;
+        content = content[wrapper].message;
+    }
+    const type = content ? getContentType(content) : null;
+    return !!(type && content[type]?.viewOnce);
 }
 
 export function stickerErrorText(err) {

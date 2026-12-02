@@ -1,4 +1,4 @@
-import { readFileSync, unlinkSync, statSync, existsSync } from 'fs';
+import { readFileSync, statSync, readdirSync, rmSync, mkdirSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { spawn } from 'child_process';
 import { join, dirname, delimiter } from 'path';
@@ -21,6 +21,28 @@ const ALLOWED_DOMAINS = [
 ];
 
 const activeUsers = new Set();
+
+const VIDEOS_DIR = join(__dirname, '../datafiles/temp/videos');
+
+rmSync(VIDEOS_DIR, { recursive: true, force: true });
+mkdirSync(VIDEOS_DIR, { recursive: true });
+
+function cleanupDownload(outputName) {
+    let files;
+    try {
+        files = readdirSync(VIDEOS_DIR);
+    } catch {
+        return;
+    }
+    for (const file of files) {
+        if (!file.startsWith(`${outputName}.`)) continue;
+        try {
+            rmSync(join(VIDEOS_DIR, file), { force: true, recursive: true });
+        } catch (err) {
+            console.warn('Could not delete temp video file:', file, err.message);
+        }
+    }
+}
 
 class VideoTooLargeError extends Error {
     constructor(sizeBytes) {
@@ -158,12 +180,12 @@ export default {
         }
 
         activeUsers.add(userId);
-        let realPath = null;
+        const outputName = `${userId}_${Date.now()}`;
 
         try {
             await sock.sendMessage(jid, { react: { text: '😸', key: msg.key } }, { quoted: msg });
 
-            realPath = await downloadVideo(url, `${userId}_${Date.now()}`);
+            const realPath = await downloadVideo(url, outputName);
 
             const sizeBytes = statSync(realPath).size;
             if (sizeBytes > MAX_MB * 1024 * 1024) throw new VideoTooLargeError(sizeBytes);
@@ -185,7 +207,7 @@ export default {
             await sock.sendMessage(jid, { text: 'Me tosté descargando el video xd (revisa bien el link)'}, { quoted: msg });
         } finally {
             activeUsers.delete(userId);
-            if (realPath && existsSync(realPath)) unlinkSync(realPath);
+            cleanupDownload(outputName);
         }
     }
 };

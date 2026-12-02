@@ -8,20 +8,29 @@ export default {
     aliases: ['reg'],
 
     async execute({ sock, msg, args, jid, userId }) {
-        const contactUsername = args.length > 0 ? args.join(' ') : msg.pushName || userId;
+        const MAX_NAME = 15;
+        const chosenName = args.length > 0;
+        let contactUsername = chosenName ? args.join(' ') : msg.pushName || userId;
+
+        // Without a name we use their WhatsApp name; if it's too long, shorten it instead of rejecting
+        // (Array.from so emojis aren't cut in half)
+        if (!chosenName && Array.from(contactUsername).length > MAX_NAME) {
+            contactUsername = Array.from(contactUsername).slice(0, MAX_NAME).join('').trim();
+        }
 
         if (await userExists(userId)) {
             await sock.sendMessage(jid, { text: 'Ya estás registrado.' }, { quoted: msg });
             return;
         }
 
-        if (contactUsername.length > 15) {
+        if (contactUsername.length > MAX_NAME) {
             await sock.sendMessage(jid, { text: 'Nombre menos largo por fa :c (max. 15 letras)' }, { quoted: msg });
             return;
         }
 
         if (await userNameExists(contactUsername)) {
-            await sock.sendMessage(jid, { text: 'Alguien más ya tiene ese nombre :P' }, { quoted: msg });
+            const hint = chosenName ? '' : ' Elige otro con *.sumi register [nombre]*';
+            await sock.sendMessage(jid, { text: `Alguien más ya tiene ese nombre :P${hint}` }, { quoted: msg });
             return;
         }
 

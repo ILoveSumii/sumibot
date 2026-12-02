@@ -17,7 +17,7 @@ WhatsApp bot built with [Baileys](https://github.com/WhiskeySockets/Baileys) usi
 1.  Clone the repo:
 
 ```bash
-git clone https://github.com/tuusuario/sumibot.git
+git clone https://github.com/ILoveSumii/sumibot.git
 cd sumibot
 
 ```
@@ -32,10 +32,10 @@ pnpm install
 3. Go to src, create venv and install python dependencies:
 
 ```bash
-cd Sumibot/src
+cd src
 python -m venv venv
 venv\Scripts\activate
-pip install yt-dlp
+pip install -r ../requirements.txt
 
 ```
 
@@ -61,7 +61,7 @@ pnpm start
 
 ```
 
-7.  If run for the first time, a QR code will appear. Scan the QR with a spare WhatsApp account as "Link device". Once is ready, it will display in console "Client ready!
+7.  If run for the first time, a QR code will appear. Scan the QR with a spare WhatsApp account as "Link device". Once is ready, it will display in console "Client is ready!".
 From there on, it will use local authentication to start.
 
 ## Tips
@@ -77,23 +77,25 @@ sumibot/
 ├── src/
 │   ├── app.js
 │   ├── commands/
-│   └── util/
-├── python/
-│   └── savevideo.py
-├── datafiles/
-│   ├── userdata/
-│   └── temp/
-└── venv/
+│   ├── util/
+│   ├── python/
+│   │   └── savevideo.py
+│   ├── datafiles/
+│   │   ├── userdata/
+│   │   └── temp/
+│   └── venv/
+├── package.json
+└── requirements.txt
 
 ```
 
 ## Notes
 
 -   Users are identified by their WhatsApp LID (which functions as a unique identifier).
--   Users are stored in the `users` collection in MongoDB. Old JSON files in datafiles/userdata are imported on startup and moved to datafiles/userdata_imported.
+-   Users are stored in the `users` collection in MongoDB. Old JSON files in src/datafiles/userdata are imported on startup and moved to src/datafiles/userdata_imported.
 -   Users saved under a phone number are moved to the user's LID automatically (when the bot connects, or the next time that user writes). A copy of the old account is kept in the `users_migrated` collection.
--   As for now, only users with `ADMIN` role may execute certain commands. You may assing a user `ADMIN` role by accesing their user file in datafiles/userdata (if they are registered).
--   As it name suggests, datafiles/temp is used to save files temporarily while being worked with.
+-   As for now, only users with `ADMIN` role may execute certain commands. You may assign a user the `ADMIN` role by setting `role: "ADMIN"` on their document in the `users` collection (if they are registered).
+-   As its name suggests, src/datafiles/temp is used to save files temporarily while being worked with.
 -   If an image/video is sent to the bot directly by private chat, the bot converts it to sticker automatically
 
 ## Contributing

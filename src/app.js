@@ -1,6 +1,6 @@
 import makeWASocket, { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, getContentType, normalizeMessageContent } from '@whiskeysockets/baileys';
 import QRCode from 'qrcode';
-import { getPredi, vote, onClose } from './util/predictions.js';
+import { getPredi, vote, onClose, loadPredictions } from './util/predictions.js';
 import { mediaToSticker, stickerErrorText } from './util/media.js';
 import { getUser, migrateStoredUsers, importJsonUsers } from './util/user.js';
 import { connectDB } from './util/db.js';
@@ -52,20 +52,31 @@ function sleep(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-
 const REPLY_DELAY_MS = 2500;
 const SEND_GAP_MS = 2500;
+const SEND_TIMEOUT_MS = 30 * 1000;
+const MEDIA_SEND_TIMEOUT_MS = 2 * 60 * 1000;
 let sendChain = Promise.resolve();
 let lastSendAt = 0;
+
+function withTimeout(promise, ms) {
+    let timer;
+    const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`sendMessage timed out after ${ms / 1000}s`)), ms);
+    });
+    return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
 
 function throttleSend(sock) {
     const rawSend = sock.sendMessage.bind(sock);
     sock.sendMessage = (...args) => {
+        const content = args[1] || {};
+        const isMedia = content.video || content.image || content.sticker || content.audio || content.document;
         const result = sendChain.then(async () => {
             const wait = lastSendAt + SEND_GAP_MS - Date.now();
             if (wait > 0) await sleep(wait);
             try {
-                return await rawSend(...args);
+                return await withTimeout(rawSend(...args), isMedia ? MEDIA_SEND_TIMEOUT_MS : SEND_TIMEOUT_MS);
             } finally {
                 lastSendAt = Date.now();
             }
@@ -194,6 +205,11 @@ async function connectToWhatsApp() {
                 await migrateStoredUsers(sock);
             } catch (err) {
                 console.error('User ID migration failed:', err);
+            }
+            try {
+                await loadPredictions();
+            } catch (err) {
+                console.error('Could not restore predictions:', err);
             }
         }
     });

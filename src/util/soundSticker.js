@@ -1,4 +1,5 @@
 import { proto, prepareWAMessageMedia, generateWAMessageFromContent } from '@whiskeysockets/baileys';
+import { getChatExpiration } from './ephemeral.js';
 
 // Native WhatsApp sound stickers (sticker + audio in ONE message).
 //
@@ -92,7 +93,7 @@ export async function sendSoundSticker(sock, jid, webp, ogg, { quoted } = {}) {
         const generated = generateWAMessageFromContent(
             jid,
             { stickerMessage },
-            { userJid: sock.user?.id, ...(quoted ? { quoted } : {}) }
+            { userJid: sock.user?.id, ephemeralExpiration: getChatExpiration(jid) || undefined, ...(quoted ? { quoted } : {}) }
         );
         await sock.relayMessage(jid, generated.message, { messageId: generated.key.id });
         return generated;

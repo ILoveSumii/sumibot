@@ -5,6 +5,7 @@ import { mediaToSticker, stickerErrorText, isViewOnce } from './util/media.js';
 import { getUser, migrateStoredUsers, importJsonUsers } from './util/user.js';
 import { connectDBWithRetry, closeDB } from './util/db.js';
 import { resolveUserId } from './util/identity.js';
+import { ensureDisappearing, getChatExpiration } from './util/ephemeral.js';
 import { readdirSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
@@ -71,6 +72,9 @@ function throttleSend(sock) {
     const rawSend = sock.sendMessage.bind(sock);
     sock.sendMessage = (...args) => {
         const content = args[1] || {};
+        // Replies in disappearing chats disappear too
+        const expiration = getChatExpiration(args[0]);
+        if (expiration && !args[2]?.ephemeralExpiration) args[2] = { ...(args[2] || {}), ephemeralExpiration: expiration };
         const isMedia = content.video || content.image || content.sticker || content.audio || content.document;
         const result = sendChain.then(async () => {
             const wait = lastSendAt + SEND_GAP_MS - Date.now();
@@ -141,6 +145,8 @@ async function handleMessage(sock, msg) {
         const viewOnce = isViewOnce(msg.message);
         msg.message = normalizeMessageContent(msg.message);
         if (!msg.message) return;
+
+        await ensureDisappearing(sock, msg);
 
         await sleep(REPLY_DELAY_MS);
 

@@ -89,7 +89,7 @@ export async function mediaToSticker(mediaMsg, msgType) {
     try {
         const buffer = await downloadLimited(mediaMsg);
         if (!buffer.length) return null;
-        return msgType === 'imageMessage' ? await imageToWebp(buffer) : await videoToWebp(buffer);
+        return msgType === 'imageMessage' ? await imageToWebp(buffer) : await videoToStickerWebp(buffer);
     } finally {
         activeConversions--;
     }
@@ -110,7 +110,7 @@ function removeQuietly(path) {
     }
 }
 
-function videoToWebp(buffer) {
+function videoToWebp(buffer, { seconds = 5, fps = 10, quality = 80 } = {}) {
     return new Promise((resolve, reject) => {
         const id = randomUUID();
         const inputPath = join(TEMP_DIR, `${id}_in.mp4`);
@@ -121,14 +121,14 @@ function videoToWebp(buffer) {
         ffmpeg(inputPath, { timeout: FFMPEG_TIMEOUT_S })
             .outputOptions([
                 '-vcodec', 'libwebp_anim',
-                '-vf', 'scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,fps=10',
+                '-vf', 'scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,fps=' + fps,
                 '-loop', '0',
                 '-preset', 'default',
                 '-pix_fmt', 'yuva420p',
                 '-an',
                 '-vsync', '0',
-                '-t', '00:00:05',
-                '-quality', '80'
+                '-t', String(seconds),
+                '-quality', String(quality)
             ])
             .format('webp')
             .output(outputPath)
@@ -148,5 +148,125 @@ function videoToWebp(buffer) {
                 reject(err);
             })
             .run();
+    });
+}
+
+// ---------- Sound stickers (sticker + audio) ----------
+
+const SOUND_SECONDS = 10;  // max clip length for a sound sticker
+const SOUND_WEBP_TARGET_BYTES = 500 * 1024;
+// Animated stickers (normal and with sound) last up to 10 s and get heavy:
+// lower fps/quality until the webp fits
+const SOUND_WEBP_LADDER = [
+    { fps: 10, quality: 70 },
+    { fps: 8, quality: 50 },
+    { fps: 6, quality: 35 },
+    { fps: 5, quality: 25 }
+];
+
+async function videoToStickerWebp(buffer) {
+    let webp;
+    for (const step of SOUND_WEBP_LADDER) {
+        webp = await videoToWebp(buffer, { seconds: SOUND_SECONDS, ...step });
+        if (webp.length <= SOUND_WEBP_TARGET_BYTES) break;
+    }
+    return webp;
+}
+
+export class NoAudioError extends Error {
+    constructor() {
+        super('Media has no audio stream');
+    }
+}
+
+export function soundStickerErrorText(err) {
+    if (err instanceof NoAudioError) return 'Ese video no tiene audio, mándalo con sonido o responde a un audio uwu';
+    return stickerErrorText(err);
+}
+
+async function withConversionSlot(fn) {
+    if (activeConversions >= MAX_CONCURRENT) throw new StickerBusyError();
+    activeConversions++;
+    try {
+        return await fn();
+    } finally {
+        activeConversions--;
+    }
+}
+
+async function downloadChecked(mediaMsg, msgType) {
+    const size = declaredSize(mediaMsg.message?.[msgType]);
+    if (size && size > MAX_STICKER_BYTES) throw new StickerTooLargeError(size);
+    return await downloadLimited(mediaMsg);
+}
+
+function audioToOgg(buffer, seconds) {
+    return new Promise((resolve, reject) => {
+        const id = randomUUID();
+        const inputPath = join(TEMP_DIR, `${id}_ain`);
+        const outputPath = join(TEMP_DIR, `${id}_aout.ogg`);
+        const cleanup = () => {
+            removeQuietly(inputPath);
+            removeQuietly(outputPath);
+        };
+
+        writeFileSync(inputPath, buffer);
+
+        ffmpeg(inputPath, { timeout: FFMPEG_TIMEOUT_S })
+            .outputOptions([
+                '-map', '0:a:0',
+                '-vn',
+                '-t', String(seconds),
+                '-c:a', 'libopus',
+                '-b:a', '48k',
+                '-ac', '1',
+                '-ar', '48000',
+                '-application', 'audio'
+            ])
+            .format('ogg')
+            .output(outputPath)
+            .on('end', () => {
+                try {
+                    resolve(readFileSync(outputPath));
+                } catch (err) {
+                    reject(err);
+                } finally {
+                    cleanup();
+                }
+            })
+            .on('error', (err) => {
+                cleanup();
+                if (/matches no streams|does not contain any stream|Output file .* does not contain/i.test(err.message)) {
+                    reject(new NoAudioError());
+                } else {
+                    reject(err);
+                }
+            })
+            .run();
+    });
+}
+
+/**
+ * Builds the webp + ogg pair for a sound sticker.
+ * visualMsg/visualType: image or video for the sticker.
+ * audioMsg/audioType (optional): audio or video whose sound is used. Without it,
+ * the sound comes from the video itself.
+ */
+export async function mediaToSoundSticker(visualMsg, visualType, audioMsg = null, audioType = null) {
+    return await withConversionSlot(async () => {
+        const visual = await downloadChecked(visualMsg, visualType);
+        if (!visual.length) return null;
+
+        const webp = visualType === 'imageMessage' ? await imageToWebp(visual) : await videoToStickerWebp(visual);
+
+        let ogg;
+        if (audioMsg) {
+            const audio = await downloadChecked(audioMsg, audioType);
+            if (!audio.length) return null;
+            ogg = await audioToOgg(audio, SOUND_SECONDS);
+        } else {
+            ogg = await audioToOgg(visual, SOUND_SECONDS);
+        }
+        return { webp, ogg };
     });
 }

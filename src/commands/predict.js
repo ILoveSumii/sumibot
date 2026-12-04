@@ -1,64 +1,68 @@
-import { getUser, editUser } from '../util/user.js';
-import { createPrediction, getPredi, closePrediction, reopenPrediction } from '../util/predictions.js';
-
-const THUMBS_UP = new Set(['👍', '👍🏻', '👍🏼', '👍🏽', '👍🏾', '👍🏿']);
+import { getUser } from '../util/user.js';
+import { THUMBS_UP, THUMBS_DOWN, createPrediction, findPrediction, closePrediction, reopenPrediction, claimResolution, payWinners, isFinished } from '../util/predictions.js';
 
 function sleep(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-async function resolvePrediction({ sock, msg, jid, args, predictToResolve }) {
-    if (!predictToResolve.closed) {
-        closePrediction(predictToResolve.predictionMessage.key.id);
-        await sleep(3000);
-    }
+function parsePositiveInt(value) {
+    if (typeof value !== 'string' || !/^\d+$/.test(value)) return null;
+    const n = Number(value);
+    return n > 0 ? n : null;
+}
 
+async function resolvePrediction({ sock, msg, jid, args, predictToResolve }) {
     const emoji = args[0];
     const isThumbsUp = THUMBS_UP.has(emoji);
-    const isThumbsDown = emoji === '😢';
+    const isThumbsDown = emoji === THUMBS_DOWN;
     const isCancel = emoji === 'cancel';
     const isReopen = emoji === 'reopen';
 
-    if (isReopen) {
-        const extraMinutes = parseInt(args[1]);
-        if (!extraMinutes || extraMinutes <= 0 || isNaN(extraMinutes)) {
-            await sock.sendMessage(jid, { text: '¿Cuántos minutos la extiendo? Usa: reopen [minutos] 3:' }, { quoted: msg });
-            return;
-        }
-        reopenPrediction(predictToResolve.predictionMessage.key.id, extraMinutes);
-        await sock.sendMessage(jid, { text: `¡Predicción reabierta por ${extraMinutes} minuto${extraMinutes == 1 ? '' : 's'} más! ⏳` }, { quoted: predictToResolve.predictionMessage });
-        return;
-    }
-
-    if (predictToResolve.resolved) {
-        await sock.sendMessage(jid, { text: 'Esta predicción ya fue resuelta antes 3:' }, { quoted: msg });
-        return;
-    }
-
-    if (isCancel) {
-        predictToResolve.resolved = true;
-        await sock.sendMessage(jid, { text: '¡Predicción cancelada! No hay ganadores esta vez 3:' }, { quoted: predictToResolve.predictionMessage });
-        return;
-    }
-
-    if (!isThumbsUp && !isThumbsDown) {
+    if (!isThumbsUp && !isThumbsDown && !isCancel && !isReopen) {
         await sock.sendMessage(jid, { text: 'Opción inválida. Usa 👍, 😢, reopen [minutos] o cancel 3:' }, { quoted: msg });
         return;
     }
 
-    const winners = isThumbsUp ? predictToResolve.positiveVotes : predictToResolve.negativeVotes;
-    const sideEmoji = isThumbsUp ? '👍' : '😢';
-    const sideLabel = isThumbsUp ? 'sí' : 'no';
-    const winnersNames = [];
-
-    for (const winner of winners) {
-        const userWinner = getUser(winner);
-        winnersNames.push(userWinner.username);
-        userWinner.sumicoins += predictToResolve.sumicoinsPrize;
-        editUser(userWinner.id, userWinner);
+    if (isFinished(predictToResolve)) {
+        const text = predictToResolve.cancelled
+            ? 'Esta predicción ya fue cancelada 3:'
+            : 'Esta predicción ya fue resuelta antes 3:';
+        await sock.sendMessage(jid, { text }, { quoted: msg });
+        return;
     }
 
-    predictToResolve.resolved = true;
+    if (isReopen) {
+        const extraMinutes = parsePositiveInt(args[1]);
+        if (!extraMinutes) {
+            await sock.sendMessage(jid, { text: '¿Cuántos minutos la extiendo? Usa: reopen [minutos] (número entero) 3:' }, { quoted: msg });
+            return;
+        }
+        if (!(await reopenPrediction(predictToResolve, extraMinutes))) {
+            await sock.sendMessage(jid, { text: 'Esta predicción ya terminó, no se puede reabrir 3:' }, { quoted: msg });
+            return;
+        }
+        await sock.sendMessage(jid, { text: `¡Predicción reabierta por ${extraMinutes} minuto${extraMinutes == 1 ? '' : 's'} más! ⏳` }, { quoted: predictToResolve.predictionMessage });
+        return;
+    }
+
+    if (!(await claimResolution(predictToResolve, { cancel: isCancel, side: isThumbsUp ? 'yes' : 'no' }))) {
+        await sock.sendMessage(jid, { text: 'Esta predicción ya fue resuelta antes 3:' }, { quoted: msg });
+        return;
+    }
+
+    if (!predictToResolve.closed) {
+        closePrediction(predictToResolve);
+        await sleep(3000);
+    }
+
+    if (isCancel) {
+        await sock.sendMessage(jid, { text: '¡Predicción cancelada! No hay ganadores esta vez 3:' }, { quoted: predictToResolve.predictionMessage });
+        return;
+    }
+
+    const sideEmoji = isThumbsUp ? '👍' : '😢';
+    const sideLabel = isThumbsUp ? 'sí' : 'no';
+    const winnersNames = await payWinners(predictToResolve);
 
     let replyMsg = `Ganó el ${sideLabel} (${sideEmoji}) | *+${predictToResolve.sumicoinsPrize}🌸 para:*\n`;
     if (winnersNames.length <= 0) {
@@ -77,15 +81,15 @@ export default {
     usage: '.sumi predict [Premio] [Limite (minutos)] [Prediccion]',
     aliases: ['pred', 'p'],
 
-    async execute({ sock, msg, args, jid, senderNumber }) {
-        const predAuthor = getUser(senderNumber);
+    async execute({ sock, msg, args, jid, userId }) {
+        const predAuthor = await getUser(userId);
         if (!predAuthor || predAuthor.role !== 'ADMIN') return;
 
         const quotedMsg = msg.message?.extendedTextMessage?.contextInfo;
 
         if (quotedMsg?.quotedMessage) {
             const quotedId = quotedMsg.stanzaId;
-            const predictToResolve = getPredi(quotedId);
+            const predictToResolve = await findPrediction(quotedId);
 
             if (!predictToResolve) {
                 await sock.sendMessage(jid, { text: 'Ese mensaje no es una predicción 3:' }, { quoted: msg });
@@ -103,12 +107,15 @@ export default {
             await sock.sendMessage(jid, { text: 'Faltan argumentos. Uso: .sumi predict [premio] [minutos] [predicción] 3:' }, { quoted: msg });
             return;
         }
-        if (!prizeArg || prizeArg <= 0 || isNaN(prizeArg)) {
-            await sock.sendMessage(jid, { text: 'El premio tiene que ser un número mayor a 0 3:' }, { quoted: msg });
+        const prizeInSumicoins = parsePositiveInt(prizeArg);
+        const timeLimitInMinutes = parsePositiveInt(timeArg);
+
+        if (!prizeInSumicoins) {
+            await sock.sendMessage(jid, { text: 'El premio tiene que ser un número entero mayor a 0 3:' }, { quoted: msg });
             return;
         }
-        if (!timeArg || timeArg <= 0 || isNaN(timeArg)) {
-            await sock.sendMessage(jid, { text: 'El tiempo tiene que ser un número mayor a 0 3:' }, { quoted: msg });
+        if (!timeLimitInMinutes) {
+            await sock.sendMessage(jid, { text: 'El tiempo tiene que ser un número entero de minutos mayor a 0 3:' }, { quoted: msg });
             return;
         }
         if (!prediction) {
@@ -116,12 +123,9 @@ export default {
             return;
         }
 
-        const prizeInSumicoins = parseInt(prizeArg);
-        const timeLimitInMinutes = parseInt(timeArg);
-
         const predictionMessageBody = `*Por ${prizeInSumicoins}🌸 Sumicoins | Expira en ${timeLimitInMinutes == 1 ? '1 minuto' : `${timeLimitInMinutes} minutos`}*\n${prediction}\n\nReaccionar 👍(Sí) / 😢(No)`;
 
         const predictionMessage = await sock.sendMessage(jid, { text: predictionMessageBody });
-        createPrediction(prizeInSumicoins, timeLimitInMinutes, predictionMessage);
+        await createPrediction(prizeInSumicoins, timeLimitInMinutes, predictionMessage);
     }
 };

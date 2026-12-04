@@ -1,4 +1,4 @@
-import { getUser, userNameExists, editUser } from '../util/user.js';
+import { getUser, userNameExists, editUser, usernameLength, MAX_USERNAME_LENGTH } from '../util/user.js';
 
 const subcommands = new Map();
 
@@ -10,8 +10,8 @@ subcommands.set('help', async ({ sock, msg, jid }) => {
     await sock.sendMessage(jid, { text: response }, { quoted: msg });
 });
 
-subcommands.set('nombre', async ({ sock, msg, jid, senderNumber, args }) => {
-    const user = getUser(senderNumber);
+subcommands.set('nombre', async ({ sock, msg, jid, userId, args }) => {
+    const user = await getUser(userId);
 
     if (!user) {
         await sock.sendMessage(jid, { text: 'No estás registrado. Usa *.sumi register* para registrarte.' }, { quoted: msg });
@@ -25,17 +25,17 @@ subcommands.set('nombre', async ({ sock, msg, jid, senderNumber, args }) => {
         return;
     }
 
-    if (userNameExists(newName)) {
+    if (await userNameExists(newName, userId)) {
         await sock.sendMessage(jid, { text: 'Ya alguien tiene ese nombre u.u' }, { quoted: msg });
         return;
     }
 
-    if (newName.length > 15) {
-        await sock.sendMessage(jid, { text: 'Muy largo :d max. 15 caracteres.' }, { quoted: msg });
+    if (usernameLength(newName) > MAX_USERNAME_LENGTH) {
+        await sock.sendMessage(jid, { text: `Muy largo :d max. ${MAX_USERNAME_LENGTH} caracteres.` }, { quoted: msg });
         return;
     }
 
-    editUser(senderNumber, { username: newName });
+    await editUser(userId, { username: newName });
     await sock.sendMessage(jid, { text: `Ya quedó tu nuevo nombre, ${newName} n.n` }, { quoted: msg });
 });
 
@@ -44,7 +44,7 @@ export default {
     description: 'Edita la información de tu usuario de sumibot',
     usage: '.sumi edit [algo]',
 
-    async execute({ sock, msg, args, jid, senderNumber }) {
+    async execute({ sock, msg, args, jid, userId }) {
         const sub = args[0]?.toLowerCase();
 
         if (!sub) {
@@ -59,6 +59,6 @@ export default {
             return;
         }
 
-        await subcommand({ sock, msg, args, jid, senderNumber });
+        await subcommand({ sock, msg, args, jid, userId });
     }
 };

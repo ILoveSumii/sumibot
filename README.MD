@@ -121,11 +121,8 @@ sumibot/
 ## Notes
 
 -   Users are identified by their WhatsApp LID (which functions as a unique identifier).
--   Users are stored in the `users` collection in MongoDB. Old JSON files in src/datafiles/userdata are imported on startup and moved to src/datafiles/userdata_imported.
--   Users saved under a phone number are moved to the user's LID automatically (when the bot connects, or the next time that user writes). A copy of the old account is kept in the `users_migrated` collection.
 -   As for now, only users with `ADMIN` role may execute certain commands. You may assign a user the `ADMIN` role by setting `role: "ADMIN"` on their document in the `users` collection (if they are registered).
 -   As its name suggests, src/datafiles/temp is used to save files temporarily while being worked with.
--   If an image/video is sent to the bot directly by private chat, the bot converts it to sticker automatically
 
 ## Contributing
 

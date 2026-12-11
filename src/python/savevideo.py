@@ -31,9 +31,21 @@ def estimated_size(info):
     return total
 
 
-def make_phone_compatible(ydl, path):
+CROP_RATIOS = {'1:1', '4:3', '3:4', '16:9', '9:16', '4:5', '21:9'}
+
+
+def crop_filter(ratio):
+    """Centered crop to ratio (e.g. '16:9'). Square pixels first (some videos are anamorphic),
+    and keep even sides because libx264 + yuv420p needs them."""
+    w, h = (int(n) for n in ratio.split(':'))
+    return ('scale=2*trunc(iw*sar/2):ih,setsar=1,'
+            f'crop=2*trunc(min(iw\\,ih*{w}/{h})/2):2*trunc(min(ih\\,iw*{h}/{w})/2)')
+
+
+def make_phone_compatible(ydl, path, crop=None):
     """Phone WhatsApp only plays H.264 video + AAC audio in mp4 (web is more lenient).
-    Re-encode whatever isn't compatible and move the moov atom to the front."""
+    Re-encode whatever isn't compatible and move the moov atom to the front.
+    With crop (e.g. '16:9') the video is always re-encoded, cropped to that ratio from the center."""
     ff = FFmpegPostProcessor(ydl)
     probe = subprocess.run(
         [ff.probe_executable, '-v', 'error', '-show_entries', 'stream=codec_type,codec_name,pix_fmt', '-of', 'json', path],
@@ -43,11 +55,12 @@ def make_phone_compatible(ydl, path):
     audio = next((s for s in streams if s.get('codec_type') == 'audio'), None)
 
     args = ['-map', '0:v:0']
-    if video and video.get('codec_name') == 'h264' and video.get('pix_fmt') == 'yuv420p':
+    if not crop and video and video.get('codec_name') == 'h264' and video.get('pix_fmt') == 'yuv420p':
         args += ['-c:v', 'copy']
     else:
+        vf = crop_filter(crop) if crop else 'scale=trunc(iw/2)*2:trunc(ih/2)*2'
         args += ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '26', '-pix_fmt', 'yuv420p',
-                 '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2']
+                 '-vf', vf]
     if audio:
         args += ['-map', '0:a:0', '-c:a', 'copy' if audio.get('codec_name') == 'aac' else 'aac']
         if audio.get('codec_name') != 'aac':
@@ -194,7 +207,7 @@ class _Logger:
         sys.stderr.write(msg + '\n')
 
 
-def save_video(url, outputname):
+def save_video(url, outputname, crop=None):
     script_dir = os.path.dirname(os.path.abspath(__file__))
     output_template = os.path.join(script_dir, '..', 'datafiles', 'temp', 'videos', f'{outputname}.%(ext)s')
     logger = _Logger()
@@ -240,14 +253,19 @@ def save_video(url, outputname):
             emit({'error': 'no_file'})
             sys.exit(4)
 
-        path = make_phone_compatible(ydl, path)
+        path = make_phone_compatible(ydl, path, crop)
 
         emit({'path': path})
         sys.exit(0)
 
 
 if len(sys.argv) < 3:
-    print("Uso: python savevideo.py <url> <outputname>")
+    print("Uso: python savevideo.py <url> <outputname> [1:1|4:3|3:4|16:9|9:16|4:5|21:9]")
     sys.exit(1)
 
-save_video(sys.argv[1], sys.argv[2])
+crop_arg = sys.argv[3] if len(sys.argv) > 3 else None
+if crop_arg is not None and crop_arg not in CROP_RATIOS:
+    emit({'error': 'bad_crop', 'detail': crop_arg})
+    sys.exit(1)
+
+save_video(sys.argv[1], sys.argv[2], crop_arg)

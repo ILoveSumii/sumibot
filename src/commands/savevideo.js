@@ -20,6 +20,15 @@ const ALLOWED_DOMAINS = [
     'reddit.com', 'redd.it',
 ];
 
+const CROP_RATIOS = ['1:1', '4:3', '3:4', '16:9', '9:16', '4:5', '21:9'];
+
+function parseCropFlag(raw) {
+    const match = /^(?:--?)?(\d{1,2})\s*[:x/]\s*(\d{1,2})$/i.exec(raw.trim());
+    if (!match) return null;
+    const ratio = `${Number(match[1])}:${Number(match[2])}`;
+    return ratio;
+}
+
 const activeUsers = new Set();
 
 const VIDEOS_DIR = join(__dirname, '../datafiles/temp/videos');
@@ -55,7 +64,7 @@ class VideoTooLargeError extends Error {
 const DOWNLOAD_ERROR_TEXTS = {
     login_required: 'El video es privado, así q no lo puedo bajar unu',
     unavailable: 'Ese video no existe o ya no está disponible 3:',
-    bot_check: 'Me preguntaron si era un bot y bueh, no pude descargar el video :/',
+    bot_check: 'Me preguntaron si era un bot y bueh ahí quedé :/',
 };
 
 class DownloadError extends Error {
@@ -104,7 +113,7 @@ process.on('exit', () => {
     for (const proc of activeDownloads) killTree(proc);
 });
 
-function downloadVideo(url, outputName) {
+function downloadVideo(url, outputName, crop) {
     return new Promise((resolve, reject) => {
         const isWin = process.platform === 'win32';
         const rootDir = join(__dirname, '../');
@@ -113,7 +122,7 @@ function downloadVideo(url, outputName) {
         const python = join(binDir, isWin ? 'python.exe' : 'python');
         const script = join(__dirname, '../python/savevideo.py');
 
-        const proc = spawn(python, [script, url, outputName], {
+        const proc = spawn(python, [script, url, outputName, ...(crop ? [crop] : [])], {
             cwd: rootDir,
             detached: !isWin,
             env: {
@@ -173,16 +182,34 @@ function downloadVideo(url, outputName) {
 export default {
     name: 'savevideo',
     description: 'Descarga el video de un link y te lo manda',
-    usage: '.sumi savevideo [link]',
+    usage: `.sumi savevideo [link] [--${CROP_RATIOS.join(' | --')}]`,
     aliases: ['descargar-video', 'descargarvideo', 'savevid'],
 
     async execute({ sock, msg, args, jid, userId }) {
-        if (!args[0]) {
+        let rawUrl = null;
+        let crop = null;
+        for (const arg of args) {
+            const ratio = parseCropFlag(arg);
+            if (ratio) {
+                if (!CROP_RATIOS.includes(ratio)) {
+                    await sock.sendMessage(jid, { text: `No sé recortar a ${ratio} unu, solo a ${CROP_RATIOS.join(', ')}` }, { quoted: msg });
+                    return;
+                }
+                crop = ratio;
+            } else if (arg.startsWith('-')) {
+                await sock.sendMessage(jid, { text: `No conozco la flag ${arg} :p, los recortes q hay son ${CROP_RATIOS.map(r => `--${r}`).join(', ')}` }, { quoted: msg });
+                return;
+            } else if (!rawUrl) {
+                rawUrl = arg;
+            }
+        }
+
+        if (!rawUrl) {
             await sock.sendMessage(jid, { text: 'No pusiste el link :p' }, { quoted: msg });
             return;
         }
 
-        const url = parseAllowedUrl(args[0]);
+        const url = parseAllowedUrl(rawUrl);
         if (!url) {
             await sock.sendMessage(jid, { text: 'Ese link no lo acepto unu, solo de YouTube, TikTok, Instagram, Twitter/X, Facebook o Reddit' }, { quoted: msg });
             return;
@@ -209,7 +236,7 @@ export default {
         try {
             await sock.sendMessage(jid, { react: { text: '😸', key: msg.key } }, { quoted: msg });
 
-            const realPath = await downloadVideo(url, outputName);
+            const realPath = await downloadVideo(url, outputName, crop);
 
             const sizeBytes = statSync(realPath).size;
             if (sizeBytes > MAX_MB * 1024 * 1024) throw new VideoTooLargeError(sizeBytes);
@@ -224,7 +251,7 @@ export default {
                 return;
             }
             if (err instanceof DownloadTimeoutError) {
-                await sock.sendMessage(jid, { text: `Tardé demasiado descargando el video (más de ${DOWNLOAD_TIMEOUT_MS / 60000} min) y me rendí xd` }, { quoted: msg });
+                await sock.sendMessage(jid, { text: `Tardé demasiado descargando el video y me rendí :p` }, { quoted: msg });
                 return;
             }
             if (err instanceof DownloadError && DOWNLOAD_ERROR_TEXTS[err.kind]) {

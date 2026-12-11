@@ -255,7 +255,7 @@ def save_video(url, outputname, crop=None):
 
         path = make_phone_compatible(ydl, path, crop)
 
-        emit({'path': path})
+        emit({'path': path, 'title': info.get('title')})
         sys.exit(0)
 
 

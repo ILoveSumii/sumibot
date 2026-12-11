@@ -29,6 +29,17 @@ function parseCropFlag(raw) {
     return ratio;
 }
 
+const DOCUMENT_FLAGS = ['--doc', '--documento', '--archivo', '-d'];
+
+function documentFileName(title) {
+    const clean = (title || '')
+        .replace(/[\\/:*?"<>|\x00-\x1f]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 80);
+    return `${clean || `video_${Date.now()}`}.mp4`;
+}
+
 const activeUsers = new Set();
 
 const VIDEOS_DIR = join(__dirname, '../datafiles/temp/videos');
@@ -165,7 +176,7 @@ function downloadVideo(url, outputName, crop) {
             } catch { }
 
             if (code === 0 && result?.path) {
-                resolve(result.path);
+                resolve({ path: result.path, title: result.title });
             } else if (result?.error === 'too_large') {
                 reject(new VideoTooLargeError(result.size));
             } else if (result?.error) {
@@ -182,22 +193,25 @@ function downloadVideo(url, outputName, crop) {
 export default {
     name: 'savevideo',
     description: 'Descarga el video de un link y te lo manda',
-    usage: `.sumi savevideo [link] [--${CROP_RATIOS.join(' | --')}]`,
+    usage: `.sumi savevideo [link] [--${CROP_RATIOS.join(' | --')}] [--doc]`,
     aliases: ['descargar-video', 'descargarvideo', 'savevid'],
 
     async execute({ sock, msg, args, jid, userId }) {
         let rawUrl = null;
         let crop = null;
+        let asDocument = false;
         for (const arg of args) {
             const ratio = parseCropFlag(arg);
-            if (ratio) {
+            if (DOCUMENT_FLAGS.includes(arg.toLowerCase())) {
+                asDocument = true;
+            } else if (ratio) {
                 if (!CROP_RATIOS.includes(ratio)) {
                     await sock.sendMessage(jid, { text: `No sé recortar a ${ratio} unu, solo a ${CROP_RATIOS.join(', ')}` }, { quoted: msg });
                     return;
                 }
                 crop = ratio;
             } else if (arg.startsWith('-')) {
-                await sock.sendMessage(jid, { text: `No conozco la flag ${arg} :p, los recortes q hay son ${CROP_RATIOS.map(r => `--${r}`).join(', ')}` }, { quoted: msg });
+                await sock.sendMessage(jid, { text: `No conozco la flag ${arg} :p, las q hay son ${CROP_RATIOS.map(r => `--${r}`).join(', ')} para recortar y --doc para mandarlo como documento` }, { quoted: msg });
                 return;
             } else if (!rawUrl) {
                 rawUrl = arg;
@@ -236,13 +250,16 @@ export default {
         try {
             await sock.sendMessage(jid, { react: { text: '😸', key: msg.key } }, { quoted: msg });
 
-            const realPath = await downloadVideo(url, outputName, crop);
+            const { path: realPath, title } = await downloadVideo(url, outputName, crop);
 
             const sizeBytes = statSync(realPath).size;
             if (sizeBytes > MAX_MB * 1024 * 1024) throw new VideoTooLargeError(sizeBytes);
 
             const buffer = readFileSync(realPath);
-            await sock.sendMessage(jid, { video: buffer, mimetype: 'video/mp4' }, { quoted: msg });
+            const content = asDocument
+                ? { document: buffer, mimetype: 'video/mp4', fileName: documentFileName(title) }
+                : { video: buffer, mimetype: 'video/mp4' };
+            await sock.sendMessage(jid, content, { quoted: msg });
 
         } catch (err) {
             if (err instanceof VideoTooLargeError) {

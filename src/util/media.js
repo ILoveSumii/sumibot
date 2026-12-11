@@ -126,7 +126,8 @@ function videoToWebp(buffer, { seconds = 5, fps = 10, quality = 80 } = {}) {
                 '-preset', 'default',
                 '-pix_fmt', 'yuva420p',
                 '-an',
-                '-vsync', '0',
+                // -vsync was removed in ffmpeg 7+; -fps_mode is the replacement
+                '-fps_mode', 'passthrough',
                 '-t', String(seconds),
                 '-quality', String(quality)
             ])

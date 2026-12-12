@@ -29,15 +29,16 @@ function parseCropFlag(raw) {
     return ratio;
 }
 
-const DOCUMENT_FLAGS = ['--doc', '--documento', '--archivo', '-d'];
+const DOCUMENT_FLAG = '--doc';
+const AUDIO_FLAG = '--audio';
 
-function documentFileName(title) {
+function documentFileName(title, ext) {
     const clean = (title || '')
         .replace(/[\\/:*?"<>|\x00-\x1f]/g, '')
         .replace(/\s+/g, ' ')
         .trim()
         .slice(0, 80);
-    return `${clean || `video_${Date.now()}`}.mp4`;
+    return `${clean || `video_${Date.now()}`}.${ext}`;
 }
 
 const activeUsers = new Set();
@@ -71,7 +72,6 @@ class VideoTooLargeError extends Error {
     }
 }
 
-// What savevideo.py says went wrong, and what we tell the user
 const DOWNLOAD_ERROR_TEXTS = {
     login_required: 'El video es privado, así q no lo puedo bajar unu',
     unavailable: 'Ese video no existe o ya no está disponible 3:',
@@ -82,6 +82,12 @@ class DownloadError extends Error {
     constructor(kind, detail) {
         super(detail || kind);
         this.kind = kind;
+    }
+}
+
+class NoAudioError extends Error {
+    constructor() {
+        super('Video has no audio');
     }
 }
 
@@ -124,7 +130,7 @@ process.on('exit', () => {
     for (const proc of activeDownloads) killTree(proc);
 });
 
-function downloadVideo(url, outputName, crop) {
+function downloadVideo(url, outputName, crop, audioOnly, mp3) {
     return new Promise((resolve, reject) => {
         const isWin = process.platform === 'win32';
         const rootDir = join(__dirname, '../');
@@ -133,7 +139,7 @@ function downloadVideo(url, outputName, crop) {
         const python = join(binDir, isWin ? 'python.exe' : 'python');
         const script = join(__dirname, '../python/savevideo.py');
 
-        const proc = spawn(python, [script, url, outputName, ...(crop ? [crop] : [])], {
+        const proc = spawn(python, [script, url, outputName, ...(crop ? [crop] : []), ...(audioOnly ? ['--audio'] : []), ...(mp3 ? ['--mp3'] : [])], {
             cwd: rootDir,
             detached: !isWin,
             env: {
@@ -177,6 +183,8 @@ function downloadVideo(url, outputName, crop) {
 
             if (code === 0 && result?.path) {
                 resolve({ path: result.path, title: result.title });
+            } else if (result?.error === 'no_audio') {
+                reject(new NoAudioError());
             } else if (result?.error === 'too_large') {
                 reject(new VideoTooLargeError(result.size));
             } else if (result?.error) {
@@ -193,17 +201,20 @@ function downloadVideo(url, outputName, crop) {
 export default {
     name: 'savevideo',
     description: 'Descarga el video de un link y te lo manda',
-    usage: `.sumi savevideo [link] [--${CROP_RATIOS.join(' | --')}] [--doc]`,
+    usage: `.sumi savevideo [link] [--${CROP_RATIOS.join(' | --')}] [--doc] [--audio]`,
     aliases: ['descargar-video', 'descargarvideo', 'savevid'],
 
     async execute({ sock, msg, args, jid, userId }) {
         let rawUrl = null;
         let crop = null;
         let asDocument = false;
+        let audioOnly = false;
         for (const arg of args) {
             const ratio = parseCropFlag(arg);
-            if (DOCUMENT_FLAGS.includes(arg.toLowerCase())) {
+            if (arg.toLowerCase() === DOCUMENT_FLAG) {
                 asDocument = true;
+            } else if (arg.toLowerCase() === AUDIO_FLAG) {
+                audioOnly = true;
             } else if (ratio) {
                 if (!CROP_RATIOS.includes(ratio)) {
                     await sock.sendMessage(jid, { text: `No sé recortar a ${ratio} unu, solo a ${CROP_RATIOS.join(', ')}` }, { quoted: msg });
@@ -211,11 +222,16 @@ export default {
                 }
                 crop = ratio;
             } else if (arg.startsWith('-')) {
-                await sock.sendMessage(jid, { text: `No conozco la flag ${arg} :p, las q hay son ${CROP_RATIOS.map(r => `--${r}`).join(', ')} para recortar y --doc para mandarlo como documento` }, { quoted: msg });
+                await sock.sendMessage(jid, { text: `No conozco la flag ${arg} :p, las q hay son ${CROP_RATIOS.map(r => `--${r}`).join(', ')} para recortar, --doc para mandarlo como documento y --audio para mandar solo el audio` }, { quoted: msg });
                 return;
             } else if (!rawUrl) {
                 rawUrl = arg;
             }
+        }
+
+        if (audioOnly && crop) {
+            await sock.sendMessage(jid, { text: 'No puedo recortar un audio, usa --audio o el recorte, no los dos' }, { quoted: msg });
+            return;
         }
 
         if (!rawUrl) {
@@ -250,21 +266,32 @@ export default {
         try {
             await sock.sendMessage(jid, { react: { text: '😸', key: msg.key } }, { quoted: msg });
 
-            const { path: realPath, title } = await downloadVideo(url, outputName, crop);
+            const { path: realPath, title } = await downloadVideo(url, outputName, crop, audioOnly, audioOnly && asDocument);
 
             const sizeBytes = statSync(realPath).size;
             if (sizeBytes > MAX_MB * 1024 * 1024) throw new VideoTooLargeError(sizeBytes);
 
             const buffer = readFileSync(realPath);
-            const content = asDocument
-                ? { document: buffer, mimetype: 'video/mp4', fileName: documentFileName(title) }
-                : { video: buffer, mimetype: 'video/mp4' };
+            let content;
+            if (audioOnly) {
+                content = asDocument
+                    ? { document: buffer, mimetype: 'audio/mp3', fileName: documentFileName(title, 'mp3') }
+                    : { audio: buffer, mimetype: 'audio/mp4' };
+            } else {
+                content = asDocument
+                    ? { document: buffer, mimetype: 'video/mp4', fileName: documentFileName(title, 'mp4') }
+                    : { video: buffer, mimetype: 'video/mp4' };
+            }
             await sock.sendMessage(jid, content, { quoted: msg });
 
         } catch (err) {
             if (err instanceof VideoTooLargeError) {
                 const sizeText = err.sizeMB ? ` (el q mandaste pesa ${err.sizeMB.toFixed(1)}MB)` : '';
                 await sock.sendMessage(jid, { text: `El video no puede pasar de ${MAX_MB}MB unu${sizeText}` }, { quoted: msg });
+                return;
+            }
+            if (err instanceof NoAudioError) {
+                await sock.sendMessage(jid, { text: 'Ese video no tiene audio unu' }, { quoted: msg });
                 return;
             }
             if (err instanceof DownloadTimeoutError) {

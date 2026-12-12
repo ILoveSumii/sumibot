@@ -81,6 +81,43 @@ def make_phone_compatible(ydl, path, crop=None):
     return fixed
 
 
+def extract_audio(ydl, path, mp3=False):
+    """Keep only the audio, as AAC in m4a so phone WhatsApp can play it.
+    With mp3 (sent as a document) it's an .mp3, so it shows up as an audio file and not as mp4."""
+    ff = FFmpegPostProcessor(ydl)
+    probe = subprocess.run(
+        [ff.probe_executable, '-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=codec_name', '-of', 'json', path],
+        capture_output=True, text=True, check=True)
+    streams = json.loads(probe.stdout).get('streams', [])
+    if not streams:
+        os.remove(path)
+        raise NoAudioError()
+    codec = streams[0].get('codec_name')
+    if mp3:
+        args = ['-c:a', 'copy'] if codec == 'mp3' else ['-c:a', 'libmp3lame', '-b:a', '192k']
+        fixed = os.path.splitext(path)[0] + '.wa.mp3'
+    else:
+        args = ['-c:a', 'copy'] if codec == 'aac' else ['-c:a', 'aac', '-b:a', '128k']
+        args += ['-movflags', '+faststart']
+        fixed = os.path.splitext(path)[0] + '.wa.m4a'
+    try:
+        subprocess.run(
+            [ff.executable, '-y', '-v', 'error', '-i', path, '-map', '0:a:0', '-vn', *args, fixed],
+            capture_output=True, text=True, check=True)
+    except Exception:
+        if os.path.exists(fixed):
+            os.remove(fixed)
+        raise
+    finally:
+        if os.path.exists(path):
+            os.remove(path)
+    return fixed
+
+
+class NoAudioError(Exception):
+    pass
+
+
 ALLOWED_DOMAINS = (
     'youtube.com', 'youtu.be',
     'tiktok.com',
@@ -207,7 +244,7 @@ class _Logger:
         sys.stderr.write(msg + '\n')
 
 
-def save_video(url, outputname, crop=None):
+def save_video(url, outputname, crop=None, audio_only=False, mp3=False):
     script_dir = os.path.dirname(os.path.abspath(__file__))
     output_template = os.path.join(script_dir, '..', 'datafiles', 'temp', 'videos', f'{outputname}.%(ext)s')
     logger = _Logger()
@@ -217,7 +254,8 @@ def save_video(url, outputname, crop=None):
         'noprogress': True,
         'noplaylist': True,
         'outtmpl': output_template,
-        'format': 'bv*[vcodec^=avc1]+ba[acodec^=mp4a]/b[vcodec^=avc1][acodec^=mp4a]/bestvideo+bestaudio/best',
+        'format': ('ba[acodec^=mp4a]/ba/b' if audio_only else
+                   'bv*[vcodec^=avc1]+ba[acodec^=mp4a]/b[vcodec^=avc1][acodec^=mp4a]/bestvideo+bestaudio/best'),
         'format_sort': [f'filesize:{MAX_BYTES // (1024 * 1024)}M'],
         'merge_output_format': 'mp4',
         'max_filesize': MAX_BYTES,
@@ -253,19 +291,30 @@ def save_video(url, outputname, crop=None):
             emit({'error': 'no_file'})
             sys.exit(4)
 
-        path = make_phone_compatible(ydl, path, crop)
+        if audio_only:
+            try:
+                path = extract_audio(ydl, path, mp3)
+            except NoAudioError:
+                emit({'error': 'no_audio'})
+                sys.exit(5)
+        else:
+            path = make_phone_compatible(ydl, path, crop)
 
         emit({'path': path, 'title': info.get('title')})
         sys.exit(0)
 
 
 if len(sys.argv) < 3:
-    print("Uso: python savevideo.py <url> <outputname> [1:1|4:3|3:4|16:9|9:16|4:5|21:9]")
+    print("Uso: python savevideo.py <url> <outputname> [1:1|4:3|3:4|16:9|9:16|4:5|21:9] [--audio [--mp3]]")
     sys.exit(1)
 
-crop_arg = sys.argv[3] if len(sys.argv) > 3 else None
-if crop_arg is not None and crop_arg not in CROP_RATIOS:
-    emit({'error': 'bad_crop', 'detail': crop_arg})
+extra_args = sys.argv[3:]
+audio_only_arg = '--audio' in extra_args
+mp3_arg = '--mp3' in extra_args
+crop_args = [a for a in extra_args if a not in ('--audio', '--mp3')]
+crop_arg = crop_args[0] if crop_args else None
+if crop_arg is not None and (crop_arg not in CROP_RATIOS or audio_only_arg or len(crop_args) > 1):
+    emit({'error': 'bad_args', 'detail': ' '.join(extra_args)})
     sys.exit(1)
 
-save_video(sys.argv[1], sys.argv[2], crop_arg)
+save_video(sys.argv[1], sys.argv[2], crop_arg, audio_only_arg, mp3_arg)
